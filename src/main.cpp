@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "onlinelookup.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -35,12 +36,18 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    OnlineLookup lookup;
+    if (!qEnvironmentVariableIsEmpty("VINYL_DISCOGS_URL"))
+        lookup.setDiscogsUrl(QUrl(qEnvironmentVariable("VINYL_DISCOGS_URL")));
+    if (!qEnvironmentVariableIsEmpty("VINYL_MUSICBRAINZ_URL"))
+        lookup.setMusicbrainzUrl(QUrl(qEnvironmentVariable("VINYL_MUSICBRAINZ_URL")));
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("lookup", &lookup);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

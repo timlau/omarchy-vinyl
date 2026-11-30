@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QFile>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -11,11 +12,17 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QtTest>
 
+#include "appconfig.h"
 #include "backend.h"
+#include "onlinelookup.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -73,6 +80,162 @@ QJsonObject readCatalog(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
 }
+
+class EnvGuard {
+public:
+    EnvGuard(const char *name, const QByteArray &value)
+        : m_name(name), m_old(qgetenv(name)), m_had(!m_old.isEmpty()) {
+        qputenv(m_name, value);
+    }
+    ~EnvGuard() {
+        if (m_had)
+            qputenv(m_name, m_old);
+        else
+            qunsetenv(m_name);
+    }
+
+private:
+    const char *m_name;
+    QByteArray m_old;
+    bool m_had;
+};
+
+// A tiny HTTP server for the lookup classes. Tests get real QNetworkAccessManager
+// behaviour (URLs, headers, async signals) without reaching the internet.
+class StubLookupServer {
+public:
+    StubLookupServer() {
+        QObject::connect(&m_server, &QTcpServer::newConnection, [this] {
+            while (m_server.hasPendingConnections()) {
+                auto *socket = m_server.nextPendingConnection();
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+                    if (socket->property("responded").toBool())
+                        return;
+                    QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+                    const qsizetype end = request.indexOf("\r\n\r\n");
+                    if (end < 0) {
+                        socket->setProperty("request", request);
+                        return;
+                    }
+                    socket->setProperty("responded", true);
+                    m_lastRequest = request;
+                    const QString line = QString::fromLatin1(request.left(end).split('\n').first()).trimmed();
+                    m_lastPath = line.split(' ', Qt::SkipEmptyParts).value(1);
+
+                    const QByteArray body = responseFor(m_lastPath);
+                    const QByteArray response = "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: application/json\r\n"
+                        "Connection: close\r\n"
+                        "Content-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
+                    socket->write(response);
+                    socket->flush();
+                    socket->disconnectFromHost();
+                });
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        m_server.listen(QHostAddress::LocalHost, 0);
+    }
+
+    bool listening() const { return m_server.isListening(); }
+    QUrl baseUrl() const {
+        return QUrl(QString("http://127.0.0.1:%1").arg(m_server.serverPort()));
+    }
+    QString lastPath() const { return m_lastPath; }
+    QByteArray lastRequest() const { return m_lastRequest; }
+
+private:
+    static QByteArray json(const QJsonObject &object) {
+        return QJsonDocument(object).toJson(QJsonDocument::Compact);
+    }
+
+    static QByteArray discogsSearch() {
+        return json(QJsonObject{{"results", QJsonArray{
+            QJsonObject{{"id", 123}, {"title", "Pink Floyd - The Wall"},
+                        {"year", 1979}, {"format", QJsonArray{"Vinyl", "LP"}}},
+            QJsonObject{{"id", 456}, {"title", "Pink Floyd - The Wall"},
+                        {"year", 1979}, {"format", QJsonArray{"Vinyl", "LP"}}},
+            QJsonObject{{"id", 789}, {"title", "Pink Floyd - Another Brick"},
+                        {"year", 1979}, {"format", QJsonArray{"7\"", "Single"}}}
+        }}});
+    }
+
+    static QByteArray discogsRelease() {
+        return json(QJsonObject{
+            {"title", "Pink Floyd - The Wall"},
+            {"year", 1979},
+            {"labels", QJsonArray{QJsonObject{{"catno", "SMAL 1"}}}},
+            {"formats", QJsonArray{QJsonObject{
+                {"descriptions", QJsonArray{"180g Vinyl", "Gatefold", "LP"}}}}},
+            {"styles", QJsonArray{"Progressive Rock"}},
+            {"tracklist", QJsonArray{
+                QJsonObject{{"title", "In the Flesh?"}, {"duration", "3:16.000"}},
+                QJsonObject{{"title", "The Thin Ice"}, {"duration", "2:27"}},
+                QJsonObject{{"title", "Another Brick in the Wall"}, {"duration", "4:00"}},
+                QJsonObject{{"title", "Goodbye Blue Sky"}, {"duration", "2:45"}}
+            }}
+        });
+    }
+
+    static QByteArray musicbrainzSearch() {
+        return json(QJsonObject{{"releases", QJsonArray{
+            QJsonObject{{"id", "mb-1"}, {"title", "The Wall"}, {"date", "1979-11-30"},
+                        {"status", "Official"},
+                        {"release-group", QJsonObject{{"primary-type", "Album"}}},
+                        {"media", QJsonArray{QJsonObject{{"format", "Vinyl"}, {"track-count", 4}}}}},
+            QJsonObject{{"id", "mb-2"}, {"title", "The Wall"}, {"date", "1979-11-30"},
+                        {"status", "Official"},
+                        {"release-group", QJsonObject{{"primary-type", "Album"}}},
+                        {"media", QJsonArray{QJsonObject{{"format", "Vinyl"}, {"track-count", 2}}}}},
+            QJsonObject{{"id", "mb-other"}, {"title", "Ummagumma"}, {"date", "1969-11-07"},
+                        {"status", "Official"},
+                        {"release-group", QJsonObject{{"primary-type", "Album"}}},
+                        {"media", QJsonArray{QJsonObject{{"format", "Vinyl"}, {"track-count", 4}}}}},
+            QJsonObject{{"id", "mb-bootleg"}, {"title", "Bootleg"}, {"date", "1980-01-01"},
+                        {"status", "Bootleg"},
+                        {"release-group", QJsonObject{{"primary-type", "Album"}}},
+                        {"media", QJsonArray{QJsonObject{{"format", "Vinyl"}, {"track-count", 8}}}}},
+            QJsonObject{{"id", "mb-single"}, {"title", "Another Brick"}, {"date", "1979-01-01"},
+                        {"status", "Official"},
+                        {"release-group", QJsonObject{{"primary-type", "Single"}}},
+                        {"media", QJsonArray{QJsonObject{{"format", "Vinyl"}, {"track-count", 2}}}}}
+        }}});
+    }
+
+    static QByteArray musicbrainzRelease() {
+        const auto track = [](const QString &title, int length) {
+            return QJsonObject{{"title", title},
+                               {"recording", QJsonObject{{"title", title}, {"length", length}}}};
+        };
+        return json(QJsonObject{
+            {"title", "The Wall"},
+            {"date", "1979-11-30"},
+            {"label-info", QJsonArray{QJsonObject{{"catalog-number", "SMAL 1"}}}},
+            {"media", QJsonArray{
+                QJsonObject{{"format", "180g Vinyl"}, {"tracks", QJsonArray{
+                    track("In the Flesh?", 196000), track("The Thin Ice", 167000)}}},
+                QJsonObject{{"format", "180g Vinyl"}, {"tracks", QJsonArray{
+                    track("Another Brick in the Wall", 240000), track("Goodbye Blue Sky", 165000)}}}
+            }}
+        });
+    }
+
+    static QByteArray responseFor(const QString &path) {
+        if (path.startsWith("/database/search"))
+            return discogsSearch();
+        if (path.startsWith("/releases/"))
+            return discogsRelease();
+        if (path.startsWith("/ws/2/release/"))
+            return musicbrainzRelease();
+        if (path.startsWith("/ws/2/release?"))
+            return musicbrainzSearch();
+        return json(QJsonObject{});
+    }
+
+    QTcpServer m_server;
+    QByteArray m_lastRequest;
+    QString m_lastPath;
+};
 
 // The placeholders in a text, sorted: %1 to %99, and the count (%n, %Ln).
 QStringList placeholders(const QString &text) {
@@ -205,6 +368,28 @@ private slots:
                  QDir::cleanPath(dir.path() + "/.local/share/omarchy-vinyl/vinyl.db"));
     }
 
+    void guiConfigReadsDatabaseAndLookupSettings() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        EnvGuard home("HOME", dir.path().toUtf8());
+        EnvGuard database("VINYL_DB", "");
+        EnvGuard token("DISCOGS_TOKEN", "");
+        EnvGuard agent("MUSICBRAINZ_USER_AGENT", "");
+        QVERIFY(QDir().mkpath(dir.path() + "/.config/omarchy-vinyl"));
+        QVERIFY(write(dir.path() + "/.config/omarchy-vinyl/config.toml",
+                      "# discogs_token = \"ignored\"\n"
+                      "discogs_token = 'from-config'\n"
+                      "musicbrainz_user_agent = \"VinylTests/1.0\"\n"
+                      "database_path = \"~/records/my copy.db\"\n"));
+
+        QCOMPARE(AppConfig::path(),
+                 QDir::cleanPath(dir.path() + "/.config/omarchy-vinyl/config.toml"));
+        QCOMPARE(AppConfig::value("discogs_token"), QString("from-config"));
+        QCOMPARE(AppConfig::value("musicbrainz_user_agent"), QString("VinylTests/1.0"));
+        QCOMPARE(AppConfig::databasePath(),
+                 QDir::cleanPath(dir.path() + "/records/my copy.db"));
+    }
+
     void backendStartsEmpty() {
         QTemporaryDir dir;
         Backend backend(dir.filePath("vinyl.db"));
@@ -304,6 +489,146 @@ private slots:
         QCOMPARE(backend.message(), QString("Delete its albums first"));
         QVERIFY(!backend.createSong(albumId, "In the Flesh?", 1, "C", 1, "3:16"));
         QCOMPARE(backend.message(), QString("Side must be A or B"));
+    }
+
+    void backendImportsAndReplacesTrackLists() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("vinyl.db"));
+        QVERIFY(backend.createArtist("Pink Floyd"));
+        QVERIFY(backend.createAlbum(backend.artist().value("itemId").toInt(),
+                                    "The Wall", 1979, "", ""));
+        const int albumId = backend.album().value("itemId").toInt();
+
+        QVariantList songs;
+        songs << QVariantMap{{"title", "In the Flesh?"}, {"disc", 1},
+                             {"side", "A"}, {"placement", 1}, {"playtime", "3:16"}};
+        songs << QVariantMap{{"title", "The Thin Ice"}, {"disc", 1},
+                             {"side", "A"}, {"placement", 2}, {"playtime", "2:27"}};
+        QVERIFY2(backend.setSongs(albumId, songs), qPrintable(backend.message()));
+        QCOMPARE(backend.trackCount(), 2);
+        QCOMPARE(backend.songsModel()->rowCount(), 2);
+        QCOMPARE(backend.songsModel()->index(0, 0).data(RecordListModel::TitleRole).toString(),
+                 QString("In the Flesh?"));
+
+        QVariantList invalid = songs;
+        QVariantMap bad = invalid.at(1).toMap();
+        bad["side"] = "C";
+        invalid.replace(1, bad);
+        QVERIFY(!backend.setSongs(albumId, invalid));
+        QCOMPARE(backend.message(), QString("Side must be A or B"));
+        QCOMPARE(backend.trackCount(), 2);
+        QCOMPARE(backend.songsModel()->index(1, 0).data(RecordListModel::TitleRole).toString(),
+                 QString("The Thin Ice"));
+
+        QVariantList replacement;
+        replacement << QVariantMap{{"title", "Goodbye Blue Sky"}, {"disc", 1},
+                                   {"side", "B"}, {"placement", 1}, {"playtime", "2:45"}};
+        QVERIFY(backend.setSongs(albumId, replacement));
+        QCOMPARE(backend.trackCount(), 1);
+        QCOMPARE(backend.songsModel()->index(0, 0).data(RecordListModel::TitleRole).toString(),
+                 QString("Goodbye Blue Sky"));
+    }
+
+    void onlineLookupSearchesDiscogsAndImportsTracks() {
+        EnvGuard token("DISCOGS_TOKEN", "test-token");
+        StubLookupServer server;
+        QVERIFY(server.listening());
+        OnlineLookup lookup;
+        lookup.setDiscogsUrl(server.baseUrl());
+
+        QSignalSpy searchSpy(&lookup, &OnlineLookup::searchFinished);
+        lookup.searchReleases("Discogs", "Pink Floyd", "The Wall");
+        QTRY_COMPARE(searchSpy.count(), 1);
+        const QList<QVariant> searchResult = searchSpy.takeFirst();
+        QVERIFY(searchResult.at(1).toString().isEmpty());
+        const QVariantList releases = searchResult.at(0).toList();
+        // The duplicate release is folded into one, and the 7" single is skipped.
+        QCOMPARE(releases.size(), 1);
+        const QVariantMap release = releases.first().toMap();
+        QCOMPARE(release.value("id").toString(), QString("123"));
+        QCOMPARE(release.value("title").toString(), QString("The Wall"));
+        QCOMPARE(release.value("year").toInt(), 1979);
+        QCOMPARE(release.value("format").toString(), QString("Vinyl"));
+        QVERIFY(server.lastRequest().contains("Authorization: Discogs token=test-token"));
+        const QUrlQuery query(QUrl("http://example.com" + server.lastPath()).query());
+        QCOMPARE(query.queryItemValue("type"), QString("release"));
+        QCOMPARE(query.queryItemValue("artist"), QString("Pink Floyd"));
+        QCOMPARE(query.queryItemValue("title"), QString("The Wall"));
+
+        QSignalSpy releaseSpy(&lookup, &OnlineLookup::releaseFinished);
+        lookup.loadRelease("Discogs", "123");
+        QTRY_COMPARE(releaseSpy.count(), 1);
+        const QList<QVariant> loaded = releaseSpy.takeFirst();
+        QVERIFY(loaded.at(2).toString().isEmpty());
+        const QVariantMap details = loaded.at(0).toMap();
+        QCOMPARE(details.value("title").toString(), QString("The Wall"));
+        QCOMPARE(details.value("year").toInt(), 1979);
+        QCOMPARE(details.value("catalog").toString(), QString("SMAL 1"));
+        QCOMPARE(details.value("features").toString(),
+                 QString("180g vinyl, Gatefold, Progressive Rock"));
+
+        const QVariantList tracks = loaded.at(1).toList();
+        QCOMPARE(tracks.size(), 4);
+        const QVariantMap first = tracks.at(0).toMap();
+        QCOMPARE(first.value("title").toString(), QString("In the Flesh?"));
+        QCOMPARE(first.value("disc").toInt(), 1);
+        QCOMPARE(first.value("side").toString(), QString("A"));
+        QCOMPARE(first.value("placement").toInt(), 1);
+        QCOMPARE(first.value("playtime").toString(), QString("3:16"));
+        const QVariantMap third = tracks.at(2).toMap();
+        QCOMPARE(third.value("side").toString(), QString("B"));
+        QCOMPARE(third.value("placement").toInt(), 1);
+    }
+
+    void onlineLookupSearchesMusicBrainzAndImportsTracks() {
+        EnvGuard agent("MUSICBRAINZ_USER_AGENT", "VinylTests/1.0");
+        StubLookupServer server;
+        QVERIFY(server.listening());
+        OnlineLookup lookup;
+        lookup.setMusicbrainzUrl(QUrl(server.baseUrl().toString() + "/ws/2"));
+
+        QSignalSpy searchSpy(&lookup, &OnlineLookup::searchFinished);
+        lookup.searchReleases("MusicBrainz", "Pink Floyd", "The Wall");
+        QTRY_COMPARE(searchSpy.count(), 1);
+        const QList<QVariant> searchResult = searchSpy.takeFirst();
+        QVERIFY(searchResult.at(1).toString().isEmpty());
+        const QVariantList releases = searchResult.at(0).toList();
+        // Bootlegs and singles are gone; the duplicate keeps the larger track count.
+        QCOMPARE(releases.size(), 2);
+        const QVariantMap release = releases.first().toMap();
+        QCOMPARE(release.value("id").toString(), QString("mb-1"));
+        QCOMPARE(release.value("title").toString(), QString("The Wall"));
+        QCOMPARE(release.value("year").toInt(), 1979);
+        QCOMPARE(release.value("tracks").toInt(), 4);
+        QVERIFY(server.lastRequest().contains("User-Agent: VinylTests/1.0"));
+        const QUrlQuery query(QUrl("http://example.com" + server.lastPath()).query());
+        QCOMPARE(query.queryItemValue("query"),
+                 QString("artist:\"Pink Floyd\" AND release:\"The Wall\""));
+        QCOMPARE(query.queryItemValue("fmt"), QString("json"));
+
+        QSignalSpy releaseSpy(&lookup, &OnlineLookup::releaseFinished);
+        lookup.loadRelease("MusicBrainz", "mb-1");
+        QTRY_COMPARE(releaseSpy.count(), 1);
+        const QList<QVariant> loaded = releaseSpy.takeFirst();
+        QVERIFY(loaded.at(2).toString().isEmpty());
+        const QVariantMap details = loaded.at(0).toMap();
+        QCOMPARE(details.value("title").toString(), QString("The Wall"));
+        QCOMPARE(details.value("year").toInt(), 1979);
+        QCOMPARE(details.value("catalog").toString(), QString("SMAL 1"));
+        QCOMPARE(details.value("features").toString(), QString("180g vinyl"));
+
+        const QVariantList tracks = loaded.at(1).toList();
+        QCOMPARE(tracks.size(), 4);
+        const QVariantMap first = tracks.at(0).toMap();
+        QCOMPARE(first.value("title").toString(), QString("In the Flesh?"));
+        QCOMPARE(first.value("disc").toInt(), 1);
+        QCOMPARE(first.value("playtime").toString(), QString("3:16"));
+        const QVariantMap third = tracks.at(2).toMap();
+        QCOMPARE(third.value("title").toString(), QString("Another Brick in the Wall"));
+        QCOMPARE(third.value("disc").toInt(), 2);
+        QCOMPARE(third.value("side").toString(), QString("A"));
+        QCOMPARE(third.value("placement").toInt(), 1);
+        QCOMPARE(third.value("playtime").toString(), QString("4:00"));
     }
 
     void themeReadsTheDesktopTextSize() {
@@ -516,6 +841,7 @@ private slots:
         const int darkSide = backend.album().value("itemId").toInt();
         QVERIFY(backend.createSong(darkSide, "Speak to Me", 1, "A", 1, "1:30"));
         const int trackId = backend.track().value("itemId").toInt();
+        OnlineLookup lookup;
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -526,6 +852,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("lookup", &lookup);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -570,6 +897,7 @@ private slots:
         QVERIFY(backend.createArtist("Pink Floyd"));
         const int artistId = backend.artist().value("itemId").toInt();
         QVERIFY(backend.createAlbum(artistId, "The Dark Side of the Moon", 1973, "SMAL 1", "180g vinyl"));
+        OnlineLookup lookup;
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -580,6 +908,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("lookup", &lookup);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -678,6 +1007,87 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowImportsReleaseMetadataAndTracks() {
+        StubLookupServer server;
+        QVERIFY(server.listening());
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("vinyl.db"));
+        QVERIFY(backend.createArtist("Pink Floyd"));
+        OnlineLookup lookup;
+        lookup.setMusicbrainzUrl(QUrl(server.baseUrl().toString() + "/ws/2"));
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("lookup", &lookup);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *newAlbumButton = item(window->contentItem(), "newAlbumButton");
+        QVERIFY(newAlbumButton);
+        clickItem(window, newAlbumButton);
+        auto *albumDialog = window->findChild<QObject *>("albumDialog");
+        QVERIFY(albumDialog);
+        QTRY_VERIFY(albumDialog->property("opened").toBool());
+        auto *albumContent = albumDialog->property("contentItem").value<QQuickItem *>();
+        QVERIFY(albumContent);
+        auto *importButton = item(albumContent, "importMetadataButton");
+        QVERIFY(importButton);
+        clickItem(window, importButton);
+
+        auto *importDialog = window->findChild<QObject *>("importDialog");
+        QVERIFY(importDialog);
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        auto *importContent = importDialog->property("contentItem").value<QQuickItem *>();
+        QVERIFY(importContent);
+        auto *titleField = item(importContent, "importTitleField");
+        auto *searchButton = item(importContent, "importSearchButton");
+        QVERIFY(titleField && searchButton);
+        titleField->setProperty("text", "The Wall");
+        clickItem(window, searchButton);
+        QTRY_VERIFY(importDialog->property("results").toList().size() >= 2);
+
+        auto *row = item(importContent, "importResultRow");
+        auto *selectButton = item(importContent, "importSelectButton");
+        QVERIFY(row && selectButton);
+        clickItem(window, row);
+        QVERIFY(selectButton->property("enabled").toBool());
+        clickItem(window, selectButton);
+        QTRY_VERIFY(albumDialog->property("hasImported").toBool());
+        QTRY_VERIFY(!importDialog->property("opened").toBool());
+
+        auto *albumTitle = item(albumContent, "albumTitleField");
+        auto *albumYear = item(albumContent, "albumYearField");
+        auto *albumCatalog = item(albumContent, "albumCatalogField");
+        auto *albumFeatures = item(albumContent, "albumFeaturesField");
+        QVERIFY(albumTitle && albumYear && albumCatalog && albumFeatures);
+        QCOMPARE(albumTitle->property("text").toString(), QString("The Wall"));
+        QCOMPARE(albumYear->property("text").toString(), QString("1979"));
+        QCOMPARE(albumCatalog->property("text").toString(), QString("SMAL 1"));
+        QCOMPARE(albumFeatures->property("text").toString(), QString("180g vinyl"));
+
+        QVERIFY(QMetaObject::invokeMethod(albumDialog, "accept"));
+        QVERIFY2(backend.albumCount() == 1, qPrintable(backend.message()));
+        QCOMPARE(backend.trackCount(), 4);
+        QCOMPARE(backend.songsModel()->rowCount(), 4);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

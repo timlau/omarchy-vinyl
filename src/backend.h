@@ -69,6 +69,7 @@ public slots:
 
     bool createSong(int albumId, const QString &title, int disc, const QString &side,
                     int placement, const QString &playtime);
+    bool setSongs(int albumId, const QVariantList &songs);
     bool updateSong(int songId, const QString &title, int disc, const QString &side,
                     int placement, const QString &playtime);
     bool deleteSong(int songId);

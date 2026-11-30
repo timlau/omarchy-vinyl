@@ -1,9 +1,9 @@
 #include "backend.h"
 
+#include "appconfig.h"
+
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
-#include <QRegularExpression>
 #include <QSqlError>
 #include <QStringList>
 #include <utility>
@@ -51,27 +51,7 @@ Backend::~Backend() {
 }
 
 QString Backend::defaultDatabasePath() {
-    // VINYL_DB is useful for trying the GUI against a copy of the collection.
-    if (!qEnvironmentVariableIsEmpty("VINYL_DB"))
-        return QDir::cleanPath(qEnvironmentVariable("VINYL_DB"));
-    // The GUI keeps its own copy; the Python app's config remains an override.
-    QString path = QDir::homePath() + "/.local/share/omarchy-vinyl/vinyl.db";
-    QFile config(QDir::homePath() + "/.config/record_manager/config.toml");
-    if (config.open(QIODevice::ReadOnly)) {
-        // A normal literal, not a raw one: the catalog scanner (and moc) read
-        // source a token at a time, and a raw string holding quotes derails them.
-        static const QRegularExpression entry("^\\s*database_path\\s*=\\s*[\"']?([^\"'#\\s]+)");
-        while (!config.atEnd()) {
-            const auto match = entry.match(QString::fromUtf8(config.readLine()));
-            if (match.hasMatch()) {
-                path = match.captured(1);
-                break;
-            }
-        }
-    }
-    if (path.startsWith("~/"))
-        path = QDir::homePath() + path.mid(1);
-    return QDir::cleanPath(path);
+    return AppConfig::databasePath();
 }
 
 bool Backend::prepare(const QString &sql, const QVariantList &params, QSqlQuery *query) {
@@ -462,6 +442,66 @@ bool Backend::createSong(int albumId, const QString &title, int disc, const QStr
     m_albumId = albumId;
     refresh();
     setMessage(tr("Track added"));
+    return true;
+}
+
+bool Backend::setSongs(int albumId, const QVariantList &songs) {
+    if (albumId <= 0) {
+        setMessage(tr("Select an album first"));
+        return false;
+    }
+    if (!m_db.transaction()) {
+        setMessage(tr("Database error: %1").arg(m_db.lastError().text()));
+        return false;
+    }
+    if (!prepare("DELETE FROM songs WHERE record_id = ?", {albumId})) {
+        m_db.rollback();
+        return false;
+    }
+
+    for (const QVariant &entry : songs) {
+        const QVariantMap song = entry.toMap();
+        const QString name = song.value("title").toString().trimmed();
+        const QString face = song.value("side").toString().trimmed().toUpper();
+        const int disc = song.value("disc").toInt();
+        const int placement = song.value("placement").toInt();
+        if (name.isEmpty()) {
+            m_db.rollback();
+            setMessage(tr("Track title is required"));
+            return false;
+        }
+        if (disc < 1) {
+            m_db.rollback();
+            setMessage(tr("Disc must be 1 or later"));
+            return false;
+        }
+        if (face != "A" && face != "B") {
+            m_db.rollback();
+            setMessage(tr("Side must be A or B"));
+            return false;
+        }
+        if (placement < 1) {
+            m_db.rollback();
+            setMessage(tr("Track number must be 1 or later"));
+            return false;
+        }
+        if (!prepare("INSERT INTO songs (record_id, title, album, disc, side, placement, "
+                     "playtime) VALUES (?, ?, (SELECT title FROM records WHERE record_id = ?), "
+                     "?, ?, ?, ?)",
+                     {albumId, name, albumId, disc, face, placement,
+                      song.value("playtime").toString().trimmed()})) {
+            m_db.rollback();
+            return false;
+        }
+    }
+
+    if (!m_db.commit()) {
+        setMessage(tr("Database error: %1").arg(m_db.lastError().text()));
+        return false;
+    }
+    m_albumId = albumId;
+    refresh();
+    setMessage(tr("Imported %1 track(s)").arg(songs.size()));
     return true;
 }
 
