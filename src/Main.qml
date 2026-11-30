@@ -25,7 +25,7 @@ ApplicationWindow {
     readonly property color foreground: theme.foreground
     readonly property int fs: Math.max(11, theme.textSize)
     readonly property bool typing: albumDialog.opened || artistDialog.opened || trackDialog.opened
-                                   || confirmDialog.opened || help.opened
+                                   || importDialog.opened || confirmDialog.opened || help.opened
 
     // Every action is an icon button; the old caption is kept as the accessible
     // name and shown in a themed popup so the icons stay discoverable.
@@ -142,6 +142,15 @@ ApplicationWindow {
     function openTrackDialog(id) {
         trackDialog.trackId = id > 0 ? id : -1
         trackDialog.open()
+    }
+
+    function openImportDialog() {
+        importDialog.sourceIndex = albumImportSourceCombo.currentIndex
+        importArtistField.text = artistCombo.currentText
+        importTitleField.text = albumTitleField.text
+        importDialog.results = []
+        importDialog.statusText = ""
+        importDialog.open()
     }
 
     function askDeleteAlbum() {
@@ -642,8 +651,10 @@ ApplicationWindow {
         title: albumId > 0 ? qsTr("Edit album") : qsTr("New album")
         Material.roundedScale: theme.radius
         implicitWidth: 640
-        implicitHeight: Math.min(win.height - 60, Math.max(620, 380 + win.fs * 12))
+        implicitHeight: Math.min(win.height - 60, Math.max(700, 440 + win.fs * 12))
         property int albumId: -1
+        property bool hasImported: false
+        property var importedTracks: []
         standardButtons: Dialog.Ok | Dialog.Cancel
 
         background: Rectangle {
@@ -654,6 +665,8 @@ ApplicationWindow {
 
         onOpened: {
             var i, index = 1
+            albumDialog.hasImported = false
+            albumDialog.importedTracks = []
             if (albumDialog.albumId > 0) {
                 albumTitleField.text = backend.album.title || ""
                 albumYearField.text = String(backend.album.year || 1900)
@@ -687,8 +700,14 @@ ApplicationWindow {
                                       year, albumCatalogField.text, albumFeaturesField.text)
                 : backend.createAlbum(artistCombo.currentValue, albumTitleField.text,
                                       year, albumCatalogField.text, albumFeaturesField.text)
-            if (ok)
+            if (ok) {
+                // Keep retrying on the same album if the track import fails.
+                albumDialog.albumId = backend.album.itemId
+                if (albumDialog.hasImported
+                        && !backend.setSongs(albumDialog.albumId, albumDialog.importedTracks))
+                    return
                 albumDialog.close()
+            }
         }
 
         ColumnLayout {
@@ -705,6 +724,24 @@ ApplicationWindow {
                 textRole: "name"
                 valueRole: "itemId"
                 Material.roundedScale: theme.radius
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                ComboBox {
+                    id: albumImportSourceCombo
+                    objectName: "albumImportSourceCombo"
+                    Layout.fillWidth: true
+                    model: [qsTr("MusicBrainz"), qsTr("Discogs")]
+                    Material.roundedScale: theme.radius
+                }
+                Button {
+                    id: importMetadataButton
+                    objectName: "importMetadataButton"
+                    text: qsTr("Import metadata")
+                    onClicked: win.openImportDialog()
+                    Material.roundedScale: theme.radius
+                }
             }
             TextField {
                 id: albumTitleField
@@ -723,17 +760,226 @@ ApplicationWindow {
             }
             TextField {
                 id: albumCatalogField
+                objectName: "albumCatalogField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Catalog number (optional)")
                 Material.roundedScale: theme.radius
             }
             TextField {
                 id: albumFeaturesField
+                objectName: "albumFeaturesField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Features (comma separated)")
                 Material.roundedScale: theme.radius
             }
             Item { Layout.fillHeight: true }
+        }
+    }
+
+    Dialog {
+        id: importDialog
+        objectName: "importDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Import album metadata")
+        Material.roundedScale: theme.radius
+        implicitWidth: 680
+        implicitHeight: 560
+
+        property int sourceIndex: 0
+        property var results: []
+        property string statusText: ""
+
+        function sourceName() {
+            return importDialog.sourceIndex === 0 ? "MusicBrainz" : "Discogs"
+        }
+
+        background: Rectangle {
+            color: theme.background
+            border.color: win.line
+            radius: theme.radius
+        }
+
+        Connections {
+            target: lookup
+            function onSearchFinished(releases, error) {
+                if (error) {
+                    importDialog.results = []
+                    importDialog.statusText = qsTr("Import failed: %1").arg(error)
+                    return
+                }
+                importDialog.results = releases
+                importDialog.statusText = releases.length
+                    ? qsTr("Found %1 release(s)").arg(releases.length)
+                    : qsTr("No releases found")
+                if (releases.length === 1) {
+                    importDialog.statusText = qsTr("Loading %1...").arg(importDialog.sourceName())
+                    lookup.loadRelease(importDialog.sourceName(), releases[0].id)
+                }
+            }
+            function onReleaseFinished(release, tracks, error) {
+                if (error) {
+                    importDialog.statusText = qsTr("Import failed: %1").arg(error)
+                    return
+                }
+                if (!tracks.length) {
+                    importDialog.statusText = qsTr("No tracks found in this release")
+                    return
+                }
+                albumTitleField.text = release.title || albumTitleField.text
+                albumYearField.text = release.year > 0 ? String(release.year) : albumYearField.text
+                albumCatalogField.text = release.catalog || ""
+                albumFeaturesField.text = release.features || ""
+                albumDialog.importedTracks = tracks
+                albumDialog.hasImported = true
+                importDialog.close()
+            }
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Label {
+                    text: qsTr("Source")
+                    color: win.dim
+                    font.pixelSize: win.fs - 1
+                }
+                ComboBox {
+                    id: importSourceCombo
+                    objectName: "importSourceCombo"
+                    Layout.fillWidth: true
+                    model: [qsTr("MusicBrainz"), qsTr("Discogs")]
+                    currentIndex: importDialog.sourceIndex
+                    onCurrentIndexChanged: importDialog.sourceIndex = currentIndex
+                    Material.roundedScale: theme.radius
+                }
+            }
+            TextField {
+                id: importArtistField
+                objectName: "importArtistField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Artist")
+                Material.roundedScale: theme.radius
+            }
+            TextField {
+                id: importTitleField
+                objectName: "importTitleField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Title")
+                Material.roundedScale: theme.radius
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Button {
+                    id: importSearchButton
+                    objectName: "importSearchButton"
+                    text: qsTr("Search")
+                    onClicked: {
+                        importDialog.results = []
+                        importDialog.statusText = qsTr("Searching %1...").arg(importDialog.sourceName())
+                        lookup.searchReleases(importDialog.sourceName(),
+                                              importArtistField.text, importTitleField.text)
+                    }
+                    Material.roundedScale: theme.radius
+                }
+                Label {
+                    id: importStatusLabel
+                    objectName: "importStatusLabel"
+                    Layout.fillWidth: true
+                    text: importDialog.statusText
+                    color: win.dim
+                    font.pixelSize: win.fs - 1
+                    wrapMode: Text.Wrap
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: win.card
+                border.color: win.line
+                radius: theme.radius
+                ListView {
+                    id: importResultsList
+                    objectName: "importResultsList"
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    clip: true
+                    model: importDialog.results
+                    currentIndex: -1
+                    delegate: Item {
+                        objectName: "importResultRow"
+                        required property int index
+                        required property var modelData
+                        width: ListView.view.width
+                        height: 58
+                        Rectangle {
+                            anchors.fill: parent
+                            color: ListView.isCurrentItem ? (theme.colors.selection || theme.accent) : "transparent"
+                            radius: theme.radius
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: importResultsList.currentIndex = index
+                        }
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.title || qsTr("Unknown")
+                                font.bold: true
+                                font.pixelSize: win.fs
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("%1 (%2) — %3").arg(modelData.year || qsTr("Unknown"))
+                                      .arg(modelData.format || qsTr("Unknown"))
+                                      .arg(modelData.tracks || 0)
+                                color: win.dim
+                                font.pixelSize: win.fs - 2
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        visible: importResultsList.count === 0
+                        text: qsTr("No releases found")
+                        color: win.dim
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Cancel")
+                    onClicked: importDialog.reject()
+                    Material.roundedScale: theme.radius
+                }
+                Button {
+                    id: importSelectButton
+                    objectName: "importSelectButton"
+                    text: qsTr("Import selected")
+                    enabled: importResultsList.currentIndex >= 0 && importDialog.results.length > 0
+                    onClicked: {
+                        const selected = importDialog.results[importResultsList.currentIndex]
+                        importDialog.statusText = qsTr("Loading %1...").arg(importDialog.sourceName())
+                        lookup.loadRelease(importDialog.sourceName(), selected.id)
+                    }
+                    Material.roundedScale: theme.radius
+                }
+            }
         }
     }
 

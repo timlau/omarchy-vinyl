@@ -14,12 +14,27 @@ leaves the Python records manager untouched.
   are respected: an artist with albums cannot be deleted until its albums are
   gone; deleting an album removes its tracks.
 - Show an album's year, catalog number, features, and date added.
+- Import an album's year, catalog number, features, and track list from Discogs
+  or MusicBrainz in the new/edit album dialog.
 - Use compact icon buttons for the actions; hovering one shows its name.
 
 The window opens its database at `~/.local/share/omarchy-vinyl/vinyl.db`. The
-`database_path` in `~/.config/record_manager/config.toml` still overrides that
-when present, and `VINYL_DB=/path/to/vinyl.db vinyl` opens another copy, which
-is handy for trying the app without touching the collection.
+`database_path` in `~/.config/omarchy-vinyl/config.toml` overrides that when
+present, and `VINYL_DB=/path/to/vinyl.db vinyl` opens another copy, which is
+handy for trying the app without touching the collection.
+
+## Importing album metadata
+
+Open the new or edit album dialog, choose Discogs or MusicBrainz, and click
+**Import metadata**. Search by artist and album title, then select a release.
+The dialog fills in the year, catalog number, and features; saving the album
+replaces its track list with the imported one.
+
+MusicBrainz works without credentials. For Discogs, set `discogs_token` in
+`~/.config/omarchy-vinyl/config.toml` or export `DISCOGS_TOKEN`. The
+`musicbrainz_user_agent` config key (or `MUSICBRAINZ_USER_AGENT`) is used when
+available. The GUI keeps its own config and database; the other records
+application is not touched.
 
 ## Shortcuts
 
@@ -41,7 +56,7 @@ is handy for trying the app without touching the collection.
 ```sh
 bin/build                 # cmake into build/
 bin/test -V               # build and run the offscreen Qt tests
-qmllint --unqualified disable src/*.qml
+qmllint src/*.qml
 cmake --install build --prefix ~/.local   # puts the app in the launcher
 ```
 
