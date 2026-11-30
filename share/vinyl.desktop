@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Vinyl Records
+Comment=Browse and manage your vinyl collection
+Comment[da]=Gennemse og administrer din vinylsamling
+Exec=vinyl %f
+Icon=vinyl
+Terminal=false
+Categories=Utility;
+StartupWMClass=vinyl

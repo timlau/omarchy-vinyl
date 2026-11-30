@@ -1,0 +1,506 @@
+#include "backend.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSqlError>
+#include <QStringList>
+#include <utility>
+
+namespace {
+
+// The Python app normalizes features as a comma separated list; keep the same
+// shape so both interfaces can open the same database.
+QString cleanFeatures(const QString &features) {
+    QStringList parts;
+    for (const QString &part : features.split(',', Qt::SkipEmptyParts))
+        if (!part.trimmed().isEmpty())
+            parts << part.trimmed();
+    return parts.isEmpty() ? QString("") : parts.join(", ");
+}
+
+QString like(const QString &text) {
+    return "%" + text.trimmed() + "%";
+}
+
+} // namespace
+
+Backend::Backend(const QString &databasePath, QObject *parent)
+    : QObject(parent) {
+    static int connections = 0;
+    m_connection = QString("vinyl-%1").arg(++connections);
+    m_db = QSqlDatabase::addDatabase("QSQLITE", m_connection);
+
+    const QString path = databasePath.isEmpty() ? defaultDatabasePath() : databasePath;
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    m_db.setDatabaseName(path);
+    if (!m_db.open()) {
+        setMessage(tr("Could not open database: %1").arg(m_db.lastError().text()));
+        return;
+    }
+    createTables();
+    refresh();
+}
+
+Backend::~Backend() {
+    const QString connection = m_db.connectionName();
+    m_db.close();
+    m_db = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connection);
+}
+
+QString Backend::defaultDatabasePath() {
+    // VINYL_DB is useful for trying the GUI against a copy of the collection.
+    if (!qEnvironmentVariableIsEmpty("VINYL_DB"))
+        return QDir::cleanPath(qEnvironmentVariable("VINYL_DB"));
+    QString path = QDir::homePath() + "/.local/share/record_manager/vinyl.db";
+    QFile config(QDir::homePath() + "/.config/record_manager/config.toml");
+    if (config.open(QIODevice::ReadOnly)) {
+        // A normal literal, not a raw one: the catalog scanner (and moc) read
+        // source a token at a time, and a raw string holding quotes derails them.
+        static const QRegularExpression entry("^\\s*database_path\\s*=\\s*[\"']?([^\"'#\\s]+)");
+        while (!config.atEnd()) {
+            const auto match = entry.match(QString::fromUtf8(config.readLine()));
+            if (match.hasMatch()) {
+                path = match.captured(1);
+                break;
+            }
+        }
+    }
+    if (path.startsWith("~/"))
+        path = QDir::homePath() + path.mid(1);
+    return QDir::cleanPath(path);
+}
+
+bool Backend::prepare(const QString &sql, const QVariantList &params, QSqlQuery *query) {
+    QSqlQuery statement(m_db);
+    if (!statement.prepare(sql)) {
+        fail(tr("Database error: %1"), statement);
+        return false;
+    }
+    for (const QVariant &value : params)
+        statement.addBindValue(value);
+    if (!statement.exec()) {
+        fail(tr("Database error: %1"), statement);
+        return false;
+    }
+    if (query)
+        *query = std::move(statement);
+    return true;
+}
+
+void Backend::fail(const QString &context, const QSqlQuery &query) {
+    setMessage(context.arg(query.lastError().text()));
+}
+
+void Backend::setMessage(const QString &message) {
+    if (m_message == message)
+        return;
+    m_message = message;
+    emit messageChanged();
+}
+
+void Backend::createTables() {
+    QSqlQuery query(m_db);
+    const QStringList statements{
+        "PRAGMA foreign_keys = ON",
+        "CREATE TABLE IF NOT EXISTS artists ("
+        "artist_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, "
+        "musicbrainz_artist_id TEXT)",
+        "CREATE TABLE IF NOT EXISTS records ("
+        "record_id INTEGER PRIMARY KEY AUTOINCREMENT, artist_id INTEGER NOT NULL, "
+        "title TEXT NOT NULL, release_year INTEGER NOT NULL, catalog_num TEXT UNIQUE, "
+        "features TEXT NOT NULL, added_date TEXT NOT NULL, "
+        "FOREIGN KEY (artist_id) REFERENCES artists (artist_id) ON DELETE RESTRICT)",
+        "CREATE TABLE IF NOT EXISTS songs ("
+        "song_id INTEGER PRIMARY KEY AUTOINCREMENT, record_id INTEGER NOT NULL, "
+        "title TEXT NOT NULL, album TEXT NOT NULL, disc INTEGER NOT NULL, side TEXT NOT NULL, "
+        "placement INTEGER NOT NULL, playtime TEXT NOT NULL, "
+        "FOREIGN KEY (record_id) REFERENCES records (record_id) ON DELETE CASCADE)",
+        "CREATE INDEX IF NOT EXISTS idx_records_artist_id ON records(artist_id)",
+        "CREATE INDEX IF NOT EXISTS idx_records_catalog_num ON records(catalog_num)",
+        "CREATE INDEX IF NOT EXISTS idx_songs_record_id ON songs(record_id)",
+    };
+    for (const QString &sql : statements)
+        if (!query.exec(sql))
+            fail(tr("Database error: %1"), query);
+}
+
+int Backend::countArtists() const {
+    QSqlQuery query(m_db);
+    return query.exec("SELECT COUNT(*) FROM artists") && query.next() ? query.value(0).toInt() : 0;
+}
+
+int Backend::countAlbums() const {
+    QSqlQuery query(m_db);
+    return query.exec("SELECT COUNT(*) FROM records") && query.next() ? query.value(0).toInt() : 0;
+}
+
+int Backend::countTracks() const {
+    QSqlQuery query(m_db);
+    return query.exec("SELECT COUNT(*) FROM songs") && query.next() ? query.value(0).toInt() : 0;
+}
+
+int Backend::artistCount() const {
+    return countArtists();
+}
+
+void Backend::loadArtists() {
+    QVariantList rows;
+    rows << QVariantMap{{"itemId", -1}, {"name", tr("All artists")}, {"count", countAlbums()}};
+
+    QString sql = "SELECT a.artist_id, a.name, "
+                  "(SELECT COUNT(*) FROM records r WHERE r.artist_id = a.artist_id) AS album_count "
+                  "FROM artists a";
+    QVariantList params;
+    if (!m_search.trimmed().isEmpty()) {
+        sql += " WHERE a.name LIKE ?";
+        params << like(m_search);
+    }
+    sql += " ORDER BY a.name";
+
+    QSqlQuery query;
+    if (prepare(sql, params, &query)) {
+        while (query.next())
+            rows << QVariantMap{{"itemId", query.value(0).toInt()},
+                                {"name", query.value(1).toString()},
+                                {"count", query.value(2).toInt()}};
+    }
+
+    bool found = false;
+    for (const QVariant &row : rows)
+        if (row.toMap().value("itemId").toInt() == m_artistId)
+            found = true;
+    if (!found)
+        m_artistId = -1;
+
+    m_artistRows = rows;
+    m_artists.setRows(rows);
+}
+
+void Backend::loadAlbums() {
+    QString sql = "SELECT r.record_id, r.artist_id, a.name, r.title, r.release_year, "
+                  "r.catalog_num, r.features, r.added_date, "
+                  "(SELECT COUNT(*) FROM songs s WHERE s.record_id = r.record_id) AS track_count "
+                  "FROM records r JOIN artists a ON r.artist_id = a.artist_id WHERE 1 = 1";
+    QVariantList params;
+    if (m_artistId > 0) {
+        sql += " AND r.artist_id = ?";
+        params << m_artistId;
+    }
+    if (!m_search.trimmed().isEmpty()) {
+        sql += " AND (a.name LIKE ? OR r.title LIKE ? OR r.features LIKE ? OR EXISTS "
+               "(SELECT 1 FROM songs s WHERE s.record_id = r.record_id AND s.title LIKE ?))";
+        const QString pattern = like(m_search);
+        params << pattern << pattern << pattern << pattern;
+    }
+    sql += " ORDER BY a.name, r.title";
+
+    QVariantList rows;
+    QSqlQuery query;
+    if (prepare(sql, params, &query)) {
+        while (query.next())
+            rows << QVariantMap{{"itemId", query.value(0).toInt()},
+                                {"artistId", query.value(1).toInt()},
+                                {"artist", query.value(2).toString()},
+                                {"title", query.value(3).toString()},
+                                {"year", query.value(4).toInt()},
+                                {"catalog", query.value(5).toString()},
+                                {"features", query.value(6).toString()},
+                                {"added", query.value(7).toString()},
+                                {"songCount", query.value(8).toInt()}};
+    }
+
+    bool found = false;
+    for (const QVariant &row : rows)
+        if (row.toMap().value("itemId").toInt() == m_albumId)
+            found = true;
+    if (!found && !rows.isEmpty())
+        m_albumId = rows.first().toMap().value("itemId").toInt();
+    else if (!found)
+        m_albumId = -1;
+
+    m_albumRows = rows;
+    m_albums.setRows(rows);
+}
+
+void Backend::loadSongs() {
+    QVariantList rows;
+    if (m_albumId > 0) {
+        QSqlQuery query;
+        const QString sql = "SELECT song_id, title, album, disc, side, placement, playtime "
+                            "FROM songs WHERE record_id = ? ORDER BY disc, side, placement";
+        if (prepare(sql, {m_albumId}, &query)) {
+            while (query.next())
+                rows << QVariantMap{{"itemId", query.value(0).toInt()},
+                                    {"title", query.value(1).toString()},
+                                    {"album", query.value(2).toString()},
+                                    {"disc", query.value(3).toInt()},
+                                    {"side", query.value(4).toString()},
+                                    {"placement", query.value(5).toInt()},
+                                    {"playtime", query.value(6).toString()}};
+        }
+    }
+    bool trackFound = false;
+    for (const QVariant &row : rows)
+        if (row.toMap().value("itemId").toInt() == m_trackId)
+            trackFound = true;
+    if (!trackFound)
+        m_trackId = rows.isEmpty() ? -1 : rows.first().toMap().value("itemId").toInt();
+
+    m_trackRows = rows;
+    m_songs.setRows(rows);
+}
+
+void Backend::updateSelection() {
+    m_artist = m_artistRows.isEmpty() ? QVariantMap{} : m_artistRows.first().toMap();
+    for (const QVariant &row : m_artistRows)
+        if (row.toMap().value("itemId").toInt() == m_artistId)
+            m_artist = row.toMap();
+
+    m_album.clear();
+    for (const QVariant &row : m_albumRows)
+        if (row.toMap().value("itemId").toInt() == m_albumId)
+            m_album = row.toMap();
+
+    m_track.clear();
+    for (const QVariant &row : m_trackRows)
+        if (row.toMap().value("itemId").toInt() == m_trackId)
+            m_track = row.toMap();
+    emit selectionChanged();
+}
+
+void Backend::reloadLists() {
+    loadArtists();
+    loadAlbums();
+    loadSongs();
+    updateSelection();
+    emit collectionChanged();
+}
+
+void Backend::refresh() {
+    reloadLists();
+}
+
+void Backend::setSearchText(const QString &text) {
+    if (m_search == text)
+        return;
+    m_search = text;
+    emit searchTextChanged();
+    reloadLists();
+}
+
+void Backend::selectArtist(int artistId) {
+    if (m_artistId == artistId)
+        return;
+    m_artistId = artistId;
+    m_albumId = -1;
+    reloadLists();
+}
+
+void Backend::selectAlbum(int albumId) {
+    if (m_albumId == albumId)
+        return;
+    m_albumId = albumId;
+    m_trackId = -1;
+    loadSongs();
+    updateSelection();
+}
+
+void Backend::selectTrack(int trackId) {
+    if (m_trackId == trackId)
+        return;
+    m_trackId = trackId;
+    updateSelection();
+}
+
+bool Backend::createArtist(const QString &name) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        setMessage(tr("Artist name is required"));
+        return false;
+    }
+    QSqlQuery query;
+    if (!prepare("INSERT INTO artists (name) VALUES (?)", {trimmed}, &query))
+        return false;
+    m_artistId = query.lastInsertId().toInt();
+    m_albumId = -1;
+    refresh();
+    setMessage(tr("Artist added"));
+    return true;
+}
+
+bool Backend::renameArtist(int artistId, const QString &name) {
+    const QString trimmed = name.trimmed();
+    if (artistId <= 0 || trimmed.isEmpty()) {
+        setMessage(tr("Artist name is required"));
+        return false;
+    }
+    if (!prepare("UPDATE artists SET name = ? WHERE artist_id = ?", {trimmed, artistId}))
+        return false;
+    refresh();
+    setMessage(tr("Artist renamed"));
+    return true;
+}
+
+bool Backend::deleteArtist(int artistId) {
+    if (artistId <= 0) {
+        setMessage(tr("Select an artist first"));
+        return false;
+    }
+    QSqlQuery query;
+    if (!prepare("SELECT COUNT(*) FROM records WHERE artist_id = ?", {artistId}, &query))
+        return false;
+    if (query.next() && query.value(0).toInt() > 0) {
+        setMessage(tr("Delete its albums first"));
+        return false;
+    }
+    if (!prepare("DELETE FROM artists WHERE artist_id = ?", {artistId}))
+        return false;
+    refresh();
+    setMessage(tr("Artist deleted"));
+    return true;
+}
+
+bool Backend::createAlbum(int artistId, const QString &title, int year, const QString &catalog,
+                          const QString &features) {
+    const QString name = title.trimmed();
+    if (artistId <= 0) {
+        setMessage(tr("Choose an artist"));
+        return false;
+    }
+    if (name.isEmpty()) {
+        setMessage(tr("Album title is required"));
+        return false;
+    }
+    if (year < 1900) {
+        setMessage(tr("Release year must be 1900 or later"));
+        return false;
+    }
+    const QString number = catalog.trimmed();
+    QSqlQuery query;
+    const bool ok = prepare("INSERT INTO records (artist_id, title, release_year, catalog_num, "
+                            "features, added_date) VALUES (?, ?, ?, ?, ?, datetime('now'))",
+                            {artistId, name, year, number.isEmpty() ? QVariant() : QVariant(number),
+                             cleanFeatures(features)},
+                            &query);
+    if (!ok)
+        return false;
+    m_artistId = artistId;
+    m_albumId = query.lastInsertId().toInt();
+    refresh();
+    setMessage(tr("Album added"));
+    return true;
+}
+
+bool Backend::updateAlbum(int albumId, int artistId, const QString &title, int year,
+                          const QString &catalog, const QString &features) {
+    const QString name = title.trimmed();
+    if (albumId <= 0 || artistId <= 0 || name.isEmpty()) {
+        setMessage(tr("Album title is required"));
+        return false;
+    }
+    if (year < 1900) {
+        setMessage(tr("Release year must be 1900 or later"));
+        return false;
+    }
+    const QString number = catalog.trimmed();
+    if (!prepare("UPDATE records SET artist_id = ?, title = ?, release_year = ?, "
+                 "catalog_num = ?, features = ? WHERE record_id = ?",
+                 {artistId, name, year, number.isEmpty() ? QVariant() : QVariant(number),
+                  cleanFeatures(features), albumId}))
+        return false;
+    m_artistId = artistId;
+    m_albumId = albumId;
+    refresh();
+    setMessage(tr("Album updated"));
+    return true;
+}
+
+bool Backend::deleteAlbum(int albumId) {
+    if (albumId <= 0) {
+        setMessage(tr("Select an album first"));
+        return false;
+    }
+    if (!prepare("DELETE FROM records WHERE record_id = ?", {albumId}))
+        return false;
+    m_albumId = -1;
+    refresh();
+    setMessage(tr("Album deleted"));
+    return true;
+}
+
+bool Backend::createSong(int albumId, const QString &title, int disc, const QString &side,
+                         int placement, const QString &playtime) {
+    const QString name = title.trimmed();
+    const QString face = side.trimmed().toUpper();
+    if (albumId <= 0 || name.isEmpty()) {
+        setMessage(tr("Track title is required"));
+        return false;
+    }
+    if (disc < 1) {
+        setMessage(tr("Disc must be 1 or later"));
+        return false;
+    }
+    if (face != "A" && face != "B") {
+        setMessage(tr("Side must be A or B"));
+        return false;
+    }
+    if (placement < 1) {
+        setMessage(tr("Track number must be 1 or later"));
+        return false;
+    }
+    QSqlQuery query;
+    const bool ok = prepare("INSERT INTO songs (record_id, title, album, disc, side, placement, "
+                            "playtime) VALUES (?, ?, (SELECT title FROM records WHERE record_id = ?), "
+                            "?, ?, ?, ?)",
+                            {albumId, name, albumId, disc, face, placement, playtime.trimmed()}, &query);
+    if (!ok)
+        return false;
+    m_albumId = albumId;
+    refresh();
+    setMessage(tr("Track added"));
+    return true;
+}
+
+bool Backend::updateSong(int songId, const QString &title, int disc, const QString &side,
+                         int placement, const QString &playtime) {
+    const QString name = title.trimmed();
+    const QString face = side.trimmed().toUpper();
+    if (songId <= 0 || name.isEmpty()) {
+        setMessage(tr("Track title is required"));
+        return false;
+    }
+    if (disc < 1) {
+        setMessage(tr("Disc must be 1 or later"));
+        return false;
+    }
+    if (face != "A" && face != "B") {
+        setMessage(tr("Side must be A or B"));
+        return false;
+    }
+    if (placement < 1) {
+        setMessage(tr("Track number must be 1 or later"));
+        return false;
+    }
+    if (!prepare("UPDATE songs SET title = ?, disc = ?, side = ?, placement = ?, "
+                 "playtime = ? WHERE song_id = ?",
+                 {name, disc, face, placement, playtime.trimmed(), songId}))
+        return false;
+    refresh();
+    setMessage(tr("Track updated"));
+    return true;
+}
+
+bool Backend::deleteSong(int songId) {
+    if (songId <= 0) {
+        setMessage(tr("Select a track first"));
+        return false;
+    }
+    if (!prepare("DELETE FROM songs WHERE song_id = ?", {songId}))
+        return false;
+    refresh();
+    setMessage(tr("Track deleted"));
+    return true;
+}

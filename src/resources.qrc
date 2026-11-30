@@ -1,0 +1,14 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="vinyl.svg">../share/vinyl.svg</file>
+        <file alias="icons/add-record.svg">icons/add-record.svg</file>
+        <file alias="icons/add-artist.svg">icons/add-artist.svg</file>
+        <file alias="icons/edit.svg">icons/edit.svg</file>
+        <file alias="icons/delete.svg">icons/delete.svg</file>
+        <file alias="icons/add-track.svg">icons/add-track.svg</file>
+        <file alias="icons/help.svg">icons/help.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+    </qresource>
+</RCC>
