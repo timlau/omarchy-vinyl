@@ -2,9 +2,8 @@
 
 ![Omarchy Vinyl Manager](docs/screenshot.png)
 
-A Qt Quick window for browsing and editing your vinyl collection. It keeps its
-own copy of the SQLite database, follows Omarchy's theme and language live, and
-leaves the Python records manager untouched.
+An application to track a personal collection of vinyl records.
+It is made for Omarchy Linux and use the colors from the current Omarchy theme.
 
 ## What it does
 
@@ -16,7 +15,6 @@ leaves the Python records manager untouched.
 - Show an album's year, catalog number, features, and date added.
 - Import an album's year, catalog number, features, and track list from Discogs
   or MusicBrainz in the new/edit album dialog.
-- Use compact icon buttons for the actions; hovering one shows its name.
 
 The window opens its database at `~/.local/share/omarchy-vinyl/vinyl.db`. The
 `database_path` in `~/.config/omarchy-vinyl/config.toml` overrides that when
@@ -33,8 +31,7 @@ replaces its track list with the imported one.
 MusicBrainz works without credentials. For Discogs, set `discogs_token` in
 `~/.config/omarchy-vinyl/config.toml` or export `DISCOGS_TOKEN`. The
 `musicbrainz_user_agent` config key (or `MUSICBRAINZ_USER_AGENT`) is used when
-available. The GUI keeps its own config and database; the other records
-application is not touched.
+available.
 
 ## Shortcuts
 
