@@ -38,6 +38,14 @@ int lines(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
 
+// A real 1x1 PNG, so the cover tests exercise image bytes rather than a string.
+QByteArray coverPng() {
+    return QByteArray::fromHex(
+        "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de"
+        "0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049454e44"
+        "ae426082");
+}
+
 // The window's item with this objectName. What a Repeater, ListView or Loader
 // makes isn't a QObject child of the window, so findChild never finds it; walk
 // the items instead. Popups aren't items: find those with findChild.
@@ -168,6 +176,8 @@ private:
             {"formats", QJsonArray{QJsonObject{
                 {"descriptions", QJsonArray{"180g Vinyl", "Gatefold", "LP"}}}}},
             {"styles", QJsonArray{"Progressive Rock"}},
+            {"images", QJsonArray{QJsonObject{
+                {"type", "primary"}, {"uri", "https://example.invalid/cover.jpg"}}}},
             {"tracklist", QJsonArray{
                 QJsonObject{{"title", "In the Flesh?"}, {"duration", "3:16.000"}},
                 QJsonObject{{"title", "The Thin Ice"}, {"duration", "2:27"}},
@@ -229,6 +239,10 @@ private:
             return musicbrainzRelease();
         if (path.startsWith("/ws/2/release?"))
             return musicbrainzSearch();
+        if (path.contains("broken"))
+            return json(QJsonObject{});
+        if (path.startsWith("/caa/release/") || path.startsWith("/covers/"))
+            return coverPng();
         return json(QJsonObject{});
     }
 
@@ -529,6 +543,54 @@ private slots:
                  QString("Goodbye Blue Sky"));
     }
 
+    void backendStoresAndClearsAlbumCovers() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("vinyl.db"));
+        QVERIFY(backend.createArtist("Pink Floyd"));
+        const int artistId = backend.artist().value("itemId").toInt();
+        QVERIFY(backend.createAlbum(artistId, "The Wall", 1979, "", ""));
+        const int albumId = backend.album().value("itemId").toInt();
+
+        QVERIFY(!backend.setAlbumCoverData(albumId, QByteArray()));
+        QCOMPARE(backend.message(), QString("Cover image is empty"));
+        QVERIFY(!backend.setAlbumCoverData(0, coverPng()));
+        QCOMPARE(backend.message(), QString("Select an album first"));
+        QVERIFY(backend.setAlbumCoverData(albumId, coverPng()));
+        QVERIFY(backend.hasCover());
+        QVERIFY(backend.coverImageUrl().isLocalFile());
+        const QString cached = backend.coverImageUrl().toLocalFile();
+        QVERIFY(QFile::exists(cached));
+        QFile cachedFile(cached);
+        QVERIFY(cachedFile.open(QIODevice::ReadOnly));
+        QCOMPARE(cachedFile.readAll(), coverPng());
+        QCOMPARE(backend.message(), QString("Cover added"));
+
+        QVERIFY(write(dir.filePath("source.png"), coverPng()));
+        QVERIFY(backend.setAlbumCoverFromFile(albumId, dir.filePath("source.png")));
+        QCOMPARE(backend.message(), QString("Cover updated"));
+        QVERIFY(!backend.setAlbumCoverFromFile(albumId, ""));
+        QCOMPARE(backend.message(), QString("Cover file is required"));
+        QVERIFY(!backend.setAlbumCoverFromFile(albumId, dir.filePath("missing.png")));
+        QCOMPARE(backend.message(), QString("Could not read the cover file"));
+
+        QVERIFY(backend.createAlbum(artistId, "The Dark Side of the Moon", 1973, "", ""));
+        QVERIFY(!backend.hasCover());
+        backend.selectAlbum(albumId);
+        QVERIFY(backend.hasCover());
+        QVERIFY(backend.clearAlbumCover(albumId));
+        QVERIFY(!backend.hasCover());
+        QCOMPARE(backend.message(), QString("Cover removed"));
+        QCOMPARE(backend.albumCount(), 2);
+        QCOMPARE(backend.trackCount(), 0);
+
+        // A fresh connection reads the BLOB back from the migrated database.
+        QVERIFY(backend.setAlbumCoverData(albumId, coverPng()));
+        Backend reopened(dir.filePath("vinyl.db"));
+        reopened.selectAlbum(albumId);
+        QVERIFY(reopened.hasCover());
+        QCOMPARE(reopened.albumCount(), 2);
+    }
+
     void onlineLookupSearchesDiscogsAndImportsTracks() {
         EnvGuard token("DISCOGS_TOKEN", "test-token");
         StubLookupServer server;
@@ -566,6 +628,8 @@ private slots:
         QCOMPARE(details.value("catalog").toString(), QString("SMAL 1"));
         QCOMPARE(details.value("features").toString(),
                  QString("180g vinyl, Gatefold, Progressive Rock"));
+        QCOMPARE(details.value("coverUrl").toString(),
+                 QString("https://example.invalid/cover.jpg"));
 
         const QVariantList tracks = loaded.at(1).toList();
         QCOMPARE(tracks.size(), 4);
@@ -586,6 +650,7 @@ private slots:
         QVERIFY(server.listening());
         OnlineLookup lookup;
         lookup.setMusicbrainzUrl(QUrl(server.baseUrl().toString() + "/ws/2"));
+        lookup.setCoverArtUrl(QUrl(server.baseUrl().toString() + "/caa/release"));
 
         QSignalSpy searchSpy(&lookup, &OnlineLookup::searchFinished);
         lookup.searchReleases("MusicBrainz", "Pink Floyd", "The Wall");
@@ -616,6 +681,8 @@ private slots:
         QCOMPARE(details.value("year").toInt(), 1979);
         QCOMPARE(details.value("catalog").toString(), QString("SMAL 1"));
         QCOMPARE(details.value("features").toString(), QString("180g vinyl"));
+        QCOMPARE(details.value("coverUrl").toString(),
+                 server.baseUrl().toString() + "/caa/release/mb-1/front-500");
 
         const QVariantList tracks = loaded.at(1).toList();
         QCOMPARE(tracks.size(), 4);
@@ -629,6 +696,34 @@ private slots:
         QCOMPARE(third.value("side").toString(), QString("A"));
         QCOMPARE(third.value("placement").toInt(), 1);
         QCOMPARE(third.value("playtime").toString(), QString("4:00"));
+    }
+
+    void onlineLookupFetchesCoverBytes() {
+        StubLookupServer server;
+        QVERIFY(server.listening());
+        OnlineLookup lookup;
+        QSignalSpy spy(&lookup, &OnlineLookup::coverFetched);
+
+        const QUrl coverUrl(server.baseUrl().toString() + "/caa/release/mb-1/front-500");
+        lookup.fetchCover(7, coverUrl);
+        QTRY_COMPARE(spy.count(), 1);
+        const QList<QVariant> result = spy.takeFirst();
+        QCOMPARE(result.at(0).toInt(), 7);
+        QCOMPARE(result.at(1).toUrl(), coverUrl);
+        QVERIFY(result.at(2).toByteArray() == coverPng());
+        QVERIFY(result.at(3).toString().isEmpty());
+        QVERIFY(server.lastPath().startsWith("/caa/release/"));
+        QVERIFY(server.lastRequest().contains("Accept: image/"));
+
+        lookup.fetchCover(7, QUrl("ftp://example.com/cover.png"));
+        QTRY_COMPARE(spy.count(), 1);
+        const QList<QVariant> badScheme = spy.takeFirst();
+        QCOMPARE(badScheme.at(3).toString(), QString("Cover URL must use HTTP or HTTPS"));
+
+        lookup.fetchCover(7, QUrl(server.baseUrl().toString() + "/not-an-image"));
+        QTRY_COMPARE(spy.count(), 1);
+        const QList<QVariant> notImage = spy.takeFirst();
+        QCOMPARE(notImage.at(3).toString(), QString("No image at this URL"));
     }
 
     void themeReadsTheDesktopTextSize() {
@@ -921,6 +1016,41 @@ private slots:
         QVERIFY(appIcon);
         QCOMPARE(appIcon->property("source").toUrl().toString(), QString("qrc:/vinyl.svg"));
         QVERIFY2(appIcon->width() > 0 && appIcon->height() > 0, "app icon has no size");
+
+        auto *coverFrame = item(window->contentItem(), "coverFrame");
+        auto *coverImage = item(window->contentItem(), "albumCoverImage");
+        auto *addCoverButton = item(window->contentItem(), "addCoverButton");
+        auto *removeCoverButton = item(window->contentItem(), "removeCoverButton");
+        QVERIFY(coverFrame && coverImage && addCoverButton && removeCoverButton);
+        QVERIFY2(coverFrame->width() >= 128 && coverFrame->height() >= 128,
+                 qPrintable(QString("cover %1x%2").arg(coverFrame->width())
+                            .arg(coverFrame->height())));
+        QCOMPARE(coverImage->property("visible").toBool(), false);
+        QCOMPARE(QQmlProperty(addCoverButton, "icon.source").read().toUrl().toString(),
+                 QString("qrc:/icons/cover-download.svg"));
+        QCOMPARE(QQmlProperty(removeCoverButton, "icon.source").read().toUrl().toString(),
+                 QString("qrc:/icons/delete.svg"));
+        QCOMPARE(removeCoverButton->property("enabled").toBool(), false);
+
+        QVERIFY(write(dir.filePath("cover.png"), coverPng()));
+        clickItem(window, addCoverButton);
+        auto *coverDialog = window->findChild<QObject *>("coverDialog");
+        QVERIFY(coverDialog);
+        QTRY_VERIFY(coverDialog->property("opened").toBool());
+        auto *coverContent = coverDialog->property("contentItem").value<QQuickItem *>();
+        auto *coverFileField = item(coverContent, "coverFileField");
+        auto *loadCoverFileButton = item(coverContent, "loadCoverFileButton");
+        QVERIFY(coverFileField && loadCoverFileButton);
+        coverFileField->setProperty("text", dir.filePath("cover.png"));
+        clickItem(window, loadCoverFileButton);
+        QTRY_VERIFY(backend.hasCover());
+        QTRY_VERIFY(!coverDialog->property("opened").toBool());
+        QTRY_VERIFY(!coverDialog->property("visible").toBool());
+        QCOMPARE(coverImage->property("visible").toBool(), true);
+        QCOMPARE(removeCoverButton->property("enabled").toBool(), true);
+        clickItem(window, removeCoverButton);
+        QVERIFY(!backend.hasCover());
+
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
@@ -939,7 +1069,8 @@ private slots:
             QPointF(newAlbumButton->width() / 2, newAlbumButton->height() / 2));
         for (const char *name : {"newAlbumButton", "newArtistButton", "helpButton",
                                  "editAlbumButton", "deleteAlbumButton", "addTrackButton",
-                                 "editTrackButton", "deleteTrackButton"}) {
+                                 "editTrackButton", "deleteTrackButton", "addCoverButton",
+                                 "removeCoverButton"}) {
             auto *button = item(window->contentItem(), name);
             QVERIFY2(button, name);
             QVERIFY2(!button->property("text").toString().isEmpty(), name);
@@ -1022,6 +1153,9 @@ private slots:
         QVERIFY(backend.createArtist("Pink Floyd"));
         OnlineLookup lookup;
         lookup.setMusicbrainzUrl(QUrl(server.baseUrl().toString() + "/ws/2"));
+        lookup.setCoverArtUrl(QUrl(server.baseUrl().toString() + "/caa/release"));
+        QObject::connect(&lookup, &OnlineLookup::coverFetched,
+                         &backend, &Backend::saveFetchedCover);
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -1088,6 +1222,83 @@ private slots:
         QVERIFY2(backend.albumCount() == 1, qPrintable(backend.message()));
         QCOMPARE(backend.trackCount(), 4);
         QCOMPARE(backend.songsModel()->rowCount(), 4);
+        QTRY_VERIFY2(backend.hasCover(), qPrintable(backend.message()));
+        QVERIFY(backend.coverImageUrl().isLocalFile());
+        QVERIFY(QFile::exists(backend.coverImageUrl().toLocalFile()));
+        auto *coverImage = item(window->contentItem(), "albumCoverImage");
+        QVERIFY(coverImage);
+        QCOMPARE(coverImage->property("visible").toBool(), true);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowFetchesCoverFromUrl() {
+        StubLookupServer server;
+        QVERIFY(server.listening());
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("vinyl.db"));
+        QVERIFY(backend.createArtist("Alice In Chains"));
+        QVERIFY(backend.createAlbum(backend.artist().value("itemId").toInt(),
+                                    "Dirt", 1992, "", ""));
+        OnlineLookup lookup;
+        QObject::connect(&lookup, &OnlineLookup::coverFetched,
+                         &backend, &Backend::saveFetchedCover);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("lookup", &lookup);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *addButton = item(window->contentItem(), "addCoverButton");
+        QVERIFY(addButton);
+        clickItem(window, addButton);
+        auto *coverDialog = window->findChild<QObject *>("coverDialog");
+        QVERIFY(coverDialog);
+        QTRY_VERIFY(coverDialog->property("opened").toBool());
+        auto *content = coverDialog->property("contentItem").value<QQuickItem *>();
+        auto *urlField = item(content, "coverUrlField");
+        auto *fetchButton = item(content, "fetchCoverButton");
+        auto *statusLabel = item(content, "coverStatusLabel");
+        QVERIFY(urlField && fetchButton && statusLabel);
+
+        urlField->setProperty("text", "ftp://example.com/cover.jpg");
+        clickItem(window, fetchButton);
+        QTRY_VERIFY(coverDialog->property("statusText").toString()
+                        .contains("Cover URL must use HTTP or HTTPS"));
+        QVERIFY(coverDialog->property("opened").toBool());
+        QVERIFY(!backend.hasCover());
+        QCOMPARE(statusLabel->property("text").toString(),
+                 coverDialog->property("statusText").toString());
+
+        urlField->setProperty("text", server.baseUrl().toString() + "/covers/broken.jpg");
+        clickItem(window, fetchButton);
+        QTRY_VERIFY(coverDialog->property("statusText").toString()
+                        .contains("Cover download failed: No image at this URL"));
+        QVERIFY(coverDialog->property("opened").toBool());
+        QVERIFY(!backend.hasCover());
+
+        urlField->setProperty("text", server.baseUrl().toString() + "/covers/dirt.jpg");
+        clickItem(window, fetchButton);
+        QTRY_VERIFY2(backend.hasCover(), qPrintable(backend.message()));
+        QTRY_VERIFY(!coverDialog->property("opened").toBool());
+        QVERIFY(backend.coverImageUrl().isLocalFile());
+        QVERIFY(QFile::exists(backend.coverImageUrl().toLocalFile()));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

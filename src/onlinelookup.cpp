@@ -56,7 +56,8 @@ QNetworkRequest OnlineLookup::requestFor(const QUrl &url, const QString &source)
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setRawHeader("Accept", "application/json");
+    request.setRawHeader("Accept", source.isEmpty()
+        ? "image/avif,image/webp,image/*,*/*;q=0.8" : "application/json");
 
     const bool discogs = source == "Discogs";
     QString agent = discogs ? QString("OmarchyVinylManager/1.0") : configValue("musicbrainz_user_agent");
@@ -117,8 +118,34 @@ void OnlineLookup::loadRelease(const QString &source, const QString &releaseId) 
     auto *reply = m_manager.get(requestFor(url, source));
     reply->setProperty("kind", "release");
     reply->setProperty("source", source);
+    reply->setProperty("releaseId", releaseId);
     connect(reply, &QNetworkReply::finished, this, &OnlineLookup::onFinished);
     armTimeout(reply);
+}
+
+void OnlineLookup::fetchCover(int albumId, const QUrl &url) {
+    if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https")) {
+        emit coverFetched(albumId, url, {}, tr("Cover URL must use HTTP or HTTPS"));
+        return;
+    }
+    // Cover images are public even when the metadata came from an authenticated
+    // API, but a Discogs host still gets its configured token.
+    const QString source = url.host().contains("discogs", Qt::CaseInsensitive) ? "Discogs" : "";
+    auto *reply = m_manager.get(requestFor(url, source));
+    reply->setProperty("kind", "cover");
+    reply->setProperty("albumId", albumId);
+    reply->setProperty("coverUrl", url);
+    connect(reply, &QNetworkReply::finished, this, &OnlineLookup::onFinished);
+    armTimeout(reply);
+}
+
+bool OnlineLookup::isImageData(const QByteArray &data) {
+    return data.startsWith(QByteArrayLiteral("\x89PNG\r\n\x1a\n"))
+        || data.startsWith(QByteArrayLiteral("\xff\xd8\xff"))
+        || data.startsWith(QByteArrayLiteral("GIF8"))
+        || (data.size() >= 12 && data.startsWith(QByteArrayLiteral("RIFF"))
+            && data.mid(8, 4) == QByteArrayLiteral("WEBP"))
+        || data.trimmed().startsWith(QByteArrayLiteral("<svg"));
 }
 
 void OnlineLookup::onFinished() {
@@ -137,6 +164,18 @@ void OnlineLookup::onFinished() {
         error = tr("HTTP %1").arg(status);
     }
 
+    if (kind == "cover") {
+        QString coverError = error;
+        if (coverError.isEmpty() && !isImageData(data))
+            coverError = tr("No image at this URL");
+        const int fetchedAlbumId = reply->property("albumId").toInt();
+        const QUrl fetchedUrl = reply->property("coverUrl").toUrl();
+        reply->deleteLater();
+        emit coverFetched(fetchedAlbumId, fetchedUrl,
+                          coverError.isEmpty() ? data : QByteArray(), coverError);
+        return;
+    }
+
     QVariantList releases;
     QVariantList tracks;
     QVariantMap release;
@@ -146,6 +185,15 @@ void OnlineLookup::onFinished() {
             releases = parseSearch(source, data, &ok, &error);
         } else {
             parseRelease(source, data, &release, &tracks, &ok, &error);
+            // MusicBrainz JSON has no image; the Cover Art Archive does, and
+            // its release id is the same one used for the metadata request.
+            if (source == "MusicBrainz" && ok) {
+                const QString releaseId = reply->property("releaseId").toString();
+                if (!releaseId.isEmpty() && !release.contains("coverUrl")) {
+                    release.insert("coverUrl", endpoint(m_coverArtUrl,
+                        "/" + QUrl::toPercentEncoding(releaseId) + "/front-500").toString());
+                }
+            }
         }
         if (!ok && error.isEmpty())
             error = tr("Could not read the service response");
@@ -387,6 +435,19 @@ void OnlineLookup::parseRelease(const QString &source, const QByteArray &data,
         const QJsonArray labels = object.value("labels").toArray();
         if (!labels.isEmpty())
             catalog = labels.first().toObject().value("catno").toString();
+        QString cover;
+        const QJsonArray images = object.value("images").toArray();
+        for (const QJsonValue &image : images) {
+            const QJsonObject imageObject = image.toObject();
+            const QString uri = imageObject.value("uri").toString();
+            if (imageObject.value("type").toString() == "primary" && !uri.isEmpty()) {
+                cover = uri;
+                break;
+            }
+            if (cover.isEmpty())
+                cover = uri.isEmpty() ? imageObject.value("uri150").toString() : uri;
+        }
+        release->insert("coverUrl", cover);
         for (const QJsonValue &format : object.value("formats").toArray()) {
             const QJsonObject formatObject = format.toObject();
             for (const QJsonValue &description : formatObject.value("descriptions").toArray())
