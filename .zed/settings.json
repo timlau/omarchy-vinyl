@@ -1,0 +1,17 @@
+{
+  "lsp": {
+    "clangd": {
+      "binary": {
+        "arguments": [
+          "--compile-commands-dir=build",
+          "--header-insertion=never"
+        ]
+      }
+    },
+    "qmlls": {
+      "binary": {
+        "path": "/usr/lib/qt6/bin/qmlls"
+      }
+    }
+  }
+}

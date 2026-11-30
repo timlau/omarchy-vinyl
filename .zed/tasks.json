@@ -1,0 +1,30 @@
+[
+  {
+    "label": "CMake: Configure (Debug)",
+    "command": "cmake",
+    "args": ["-B", "build", "-S", ".", "-DCMAKE_BUILD_TYPE=Debug"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "CMake: Build",
+    "command": "cmake",
+    "args": ["--build", "build", "--parallel"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CMake: Test",
+    "command": "ctest",
+    "args": ["--test-dir", "build", "--output-on-failure"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "Run vinyl",
+    "command": "./build/vinyl",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  }
+]
