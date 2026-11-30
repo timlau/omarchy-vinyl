@@ -1,4 +1,4 @@
-// Vinyl Records — a Qt Quick window over the Python app's SQLite collection.
+// Omarchy Vinyl Manager — a Qt Quick window over the collection's SQLite database.
 
 #include <QGuiApplication>
 #include <QIcon>
@@ -17,6 +17,7 @@
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("vinyl");
+    app.setApplicationDisplayName("Omarchy Vinyl Manager");
     app.setApplicationVersion("0.1.0");
 
     // Matches the window to vinyl.desktop, so the compositor (Wayland app_id)

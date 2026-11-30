@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Vinyl Records
+Name=Vinyl Manager
 Comment=Browse and manage your vinyl collection
 Comment[da]=Gennemse og administrer din vinylsamling
 Exec=vinyl %f

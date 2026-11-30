@@ -12,6 +12,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 #include "backend.h"
@@ -185,6 +186,24 @@ class VinylRecordsTests : public QObject {
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void defaultDatabasePathUsesTheGuiLocation() {
+        struct Restore {
+            QByteArray home = qgetenv("HOME");
+            QByteArray db = qgetenv("VINYL_DB");
+            ~Restore() {
+                if (home.isEmpty()) qunsetenv("HOME"); else qputenv("HOME", home);
+                if (db.isEmpty()) qunsetenv("VINYL_DB"); else qputenv("VINYL_DB", db);
+            }
+        } restore;
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qputenv("HOME", dir.path().toUtf8());
+        qunsetenv("VINYL_DB");
+        QCOMPARE(Backend::defaultDatabasePath(),
+                 QDir::cleanPath(dir.path() + "/.local/share/omarchy-vinyl/vinyl.db"));
+    }
 
     void backendStartsEmpty() {
         QTemporaryDir dir;
@@ -565,6 +584,14 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
+        QCOMPARE(window->title(), QString("Omarchy Vinyl Manager"));
+        auto *appTitle = item(window->contentItem(), "appTitleLabel");
+        QVERIFY(appTitle);
+        QCOMPARE(appTitle->property("text").toString(), QString("Omarchy Vinyl Manager"));
+        auto *appIcon = item(window->contentItem(), "appIcon");
+        QVERIFY(appIcon);
+        QCOMPARE(appIcon->property("source").toUrl().toString(), QString("qrc:/vinyl.svg"));
+        QVERIFY2(appIcon->width() > 0 && appIcon->height() > 0, "app icon has no size");
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));

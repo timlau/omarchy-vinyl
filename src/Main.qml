@@ -10,7 +10,7 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 600
     visible: true
-    title: qsTr("Vinyl Records")
+    title: qsTr("Omarchy Vinyl Manager")
     color: theme.background
 
     Material.theme: theme.light ? Material.Light : Material.Dark
@@ -187,25 +187,21 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: 14
 
-                Rectangle {
+                Image {
+                    objectName: "appIcon"
                     Layout.preferredWidth: 46
                     Layout.preferredHeight: 46
-                    radius: Math.min(12, theme.radius)
-                    color: theme.accent
-
-                    Label {
-                        anchors.centerIn: parent
-                        text: "V"
-                        color: theme.accentForeground
-                        font.pixelSize: win.fs + 10
-                        font.bold: true
-                    }
+                    source: "qrc:/vinyl.svg"
+                    sourceSize: Qt.size(92, 92)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
                 }
 
                 ColumnLayout {
                     spacing: 0
                     Label {
-                        text: qsTr("Vinyl Records")
+                        objectName: "appTitleLabel"
+                        text: qsTr("Omarchy Vinyl Manager")
                         font.pixelSize: win.fs + 6
                         font.bold: true
                     }

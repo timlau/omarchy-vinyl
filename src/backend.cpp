@@ -54,7 +54,8 @@ QString Backend::defaultDatabasePath() {
     // VINYL_DB is useful for trying the GUI against a copy of the collection.
     if (!qEnvironmentVariableIsEmpty("VINYL_DB"))
         return QDir::cleanPath(qEnvironmentVariable("VINYL_DB"));
-    QString path = QDir::homePath() + "/.local/share/record_manager/vinyl.db";
+    // The GUI keeps its own copy; the Python app's config remains an override.
+    QString path = QDir::homePath() + "/.local/share/omarchy-vinyl/vinyl.db";
     QFile config(QDir::homePath() + "/.config/record_manager/config.toml");
     if (config.open(QIODevice::ReadOnly)) {
         // A normal literal, not a raw one: the catalog scanner (and moc) read

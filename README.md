@@ -1,10 +1,10 @@
-# Vinyl Records
+# Omarchy Vinyl Manager
 
-![Vinyl Records](docs/screenshot.png)
+![Omarchy Vinyl Manager](docs/screenshot.png)
 
-A Qt Quick window for browsing and editing the vinyl collection kept by the
-Python records manager. It opens the same SQLite database, follows Omarchy's
-theme and language live, and leaves the Python app untouched.
+A Qt Quick window for browsing and editing your vinyl collection. It keeps its
+own copy of the SQLite database, follows Omarchy's theme and language live, and
+leaves the Python records manager untouched.
 
 ## What it does
 
@@ -16,10 +16,10 @@ theme and language live, and leaves the Python app untouched.
 - Show an album's year, catalog number, features, and date added.
 - Use compact icon buttons for the actions; hovering one shows its name.
 
-The window opens the database at `~/.local/share/record_manager/vinyl.db`, or
-the `database_path` in `~/.config/record_manager/config.toml` when that file is
-present. `VINYL_DB=/path/to/vinyl.db vinyl` opens a different copy, which is
-handy for trying the app without touching the collection.
+The window opens its database at `~/.local/share/omarchy-vinyl/vinyl.db`. The
+`database_path` in `~/.config/record_manager/config.toml` still overrides that
+when present, and `VINYL_DB=/path/to/vinyl.db vinyl` opens another copy, which
+is handy for trying the app without touching the collection.
 
 ## Shortcuts
 
