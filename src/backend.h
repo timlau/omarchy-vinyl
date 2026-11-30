@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QAbstractItemModel>
+#include <QByteArray>
 #include <QObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QString>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -21,6 +23,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap artist READ artist NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap album READ album NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap track READ track NOTIFY selectionChanged)
+    Q_PROPERTY(bool hasCover READ hasCover NOTIFY coverChanged)
+    Q_PROPERTY(QUrl coverImageUrl READ coverImageUrl NOTIFY coverChanged)
     Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)
     Q_PROPERTY(int artistCount READ artistCount NOTIFY collectionChanged)
@@ -40,6 +44,8 @@ public:
     QVariantMap artist() const { return m_artist; }
     QVariantMap album() const { return m_album; }
     QVariantMap track() const { return m_track; }
+    bool hasCover() const { return m_hasCover; }
+    QUrl coverImageUrl() const { return m_coverUrl; }
     QString searchText() const { return m_search; }
     QString message() const { return m_message; }
     int artistCount() const;
@@ -67,6 +73,12 @@ public slots:
                      const QString &catalog, const QString &features);
     bool deleteAlbum(int albumId);
 
+    bool setAlbumCoverFromFile(int albumId, const QString &filePath);
+    bool setAlbumCoverData(int albumId, const QByteArray &data);
+    bool clearAlbumCover(int albumId);
+    void saveFetchedCover(int albumId, const QUrl &url, const QByteArray &data,
+                          const QString &error);
+
     bool createSong(int albumId, const QString &title, int disc, const QString &side,
                     int placement, const QString &playtime);
     bool setSongs(int albumId, const QVariantList &songs);
@@ -76,6 +88,7 @@ public slots:
 
 signals:
     void selectionChanged();
+    void coverChanged();
     void searchTextChanged();
     void messageChanged();
     void collectionChanged();
@@ -85,6 +98,12 @@ private:
     void fail(const QString &context, const QSqlQuery &query);
     void setMessage(const QString &message);
     void createTables();
+    void addCoverColumn();
+    bool storeCover(int albumId, const QByteArray &data);
+    bool albumExists(int albumId) const;
+    void refreshCover();
+    QString coverCachePath(const QByteArray &data) const;
+    static QString coverSuffix(const QByteArray &data);
     void loadArtists();
     void loadAlbums();
     void loadSongs();
@@ -105,8 +124,12 @@ private:
     QVariantMap m_artist;
     QVariantMap m_album;
     QVariantMap m_track;
+    QUrl m_coverUrl;
+    QByteArray m_coverHash;
     QString m_search;
     QString m_message;
+    bool m_hasCover = false;
+    int m_coverAlbumId = -1;
     int m_artistId = -1; // -1 is the "All artists" row.
     int m_albumId = -1;
     int m_trackId = -1;

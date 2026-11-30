@@ -2,13 +2,18 @@
 
 #include "appconfig.h"
 
+#include <QByteArray>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSqlError>
 #include <QStringList>
 #include <utility>
 
 namespace {
+
+constexpr qint64 kMaxCoverBytes = 12 * 1024 * 1024;
 
 // The Python app normalizes features as a comma separated list; keep the same
 // shape so both interfaces can open the same database.
@@ -106,6 +111,20 @@ void Backend::createTables() {
     for (const QString &sql : statements)
         if (!query.exec(sql))
             fail(tr("Database error: %1"), query);
+    addCoverColumn();
+}
+
+// Existing collections have no cover column. An ALTER keeps every record,
+// artist, and track exactly where it was.
+void Backend::addCoverColumn() {
+    QSqlQuery query(m_db);
+    if (!query.exec("PRAGMA table_info(records)"))
+        return;
+    while (query.next())
+        if (query.value(1).toString() == "cover_image")
+            return;
+    if (!query.exec("ALTER TABLE records ADD COLUMN cover_image BLOB"))
+        fail(tr("Database error: %1"), query);
 }
 
 int Backend::countArtists() const {
@@ -249,6 +268,7 @@ void Backend::updateSelection() {
     for (const QVariant &row : m_trackRows)
         if (row.toMap().value("itemId").toInt() == m_trackId)
             m_track = row.toMap();
+    refreshCover();
     emit selectionChanged();
 }
 
@@ -410,6 +430,160 @@ bool Backend::deleteAlbum(int albumId) {
     refresh();
     setMessage(tr("Album deleted"));
     return true;
+}
+
+bool Backend::albumExists(int albumId) const {
+    if (albumId <= 0)
+        return false;
+    QSqlQuery query(m_db);
+    if (!query.prepare("SELECT 1 FROM records WHERE record_id = ?"))
+        return false;
+    query.addBindValue(albumId);
+    return query.exec() && query.next();
+}
+
+QString Backend::coverSuffix(const QByteArray &data) {
+    if (data.startsWith(QByteArrayLiteral("\x89PNG\r\n\x1a\n")))
+        return ".png";
+    if (data.startsWith(QByteArrayLiteral("\xff\xd8\xff")))
+        return ".jpg";
+    if (data.startsWith(QByteArrayLiteral("GIF8")))
+        return ".gif";
+    if (data.size() >= 12 && data.startsWith(QByteArrayLiteral("RIFF"))
+            && data.mid(8, 4) == QByteArrayLiteral("WEBP"))
+        return ".webp";
+    if (data.trimmed().startsWith(QByteArrayLiteral("<svg")))
+        return ".svg";
+    return ".img";
+}
+
+QString Backend::coverCachePath(const QByteArray &data) const {
+    const QString folder = QFileInfo(m_db.databaseName()).absolutePath() + "/covers";
+    if (!QDir().mkpath(folder))
+        return {};
+    return folder + "/" + QString::number(m_albumId) + coverSuffix(data);
+}
+
+void Backend::refreshCover() {
+    const bool wasCover = m_hasCover;
+    const QUrl previousUrl = m_coverUrl;
+    m_hasCover = false;
+    m_coverUrl = QUrl();
+
+    if (m_albumId <= 0) {
+        m_coverAlbumId = -1;
+        m_coverHash.clear();
+    } else {
+        QByteArray data;
+        QByteArray hash;
+        QSqlQuery query;
+        if (prepare("SELECT cover_image FROM records WHERE record_id = ?", {m_albumId}, &query)
+                && query.next()) {
+            data = query.value(0).toByteArray();
+            if (!data.isEmpty()) {
+                hash = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+                const QString path = coverCachePath(data);
+                if (!path.isEmpty()) {
+                    QFile file(path);
+                    const bool needsWrite = !file.exists() || file.size() != data.size()
+                        || m_coverAlbumId != m_albumId || m_coverHash != hash;
+                    bool ready = !needsWrite;
+                    if (needsWrite && file.open(QIODevice::WriteOnly)
+                            && file.write(data) == data.size()) {
+                        file.close();
+                        ready = true;
+                    }
+                    if (ready) {
+                        m_hasCover = true;
+                        // A fragment makes the source change even when the bytes don't.
+                        m_coverUrl = QUrl::fromLocalFile(path);
+                        m_coverUrl.setFragment(QString::fromUtf8(hash.toHex().left(12)));
+                    }
+                }
+            }
+        }
+        m_coverAlbumId = m_albumId;
+        m_coverHash = m_hasCover ? hash : QByteArray();
+    }
+
+    if (wasCover != m_hasCover || previousUrl != m_coverUrl)
+        emit coverChanged();
+}
+
+bool Backend::storeCover(int albumId, const QByteArray &data) {
+    if (!albumExists(albumId)) {
+        setMessage(tr("Select an album first"));
+        return false;
+    }
+    if (data.isEmpty()) {
+        setMessage(tr("Cover image is empty"));
+        return false;
+    }
+    if (data.size() > kMaxCoverBytes) {
+        setMessage(tr("Cover image is too large"));
+        return false;
+    }
+    const bool hadCover = albumId == m_albumId && m_hasCover;
+    if (!prepare("UPDATE records SET cover_image = ? WHERE record_id = ?", {data, albumId}))
+        return false;
+    m_albumId = albumId;
+    refresh();
+    setMessage(hadCover ? tr("Cover updated") : tr("Cover added"));
+    return true;
+}
+
+bool Backend::setAlbumCoverData(int albumId, const QByteArray &data) {
+    return storeCover(albumId, data);
+}
+
+bool Backend::setAlbumCoverFromFile(int albumId, const QString &filePath) {
+    if (albumId <= 0) {
+        setMessage(tr("Select an album first"));
+        return false;
+    }
+    QString path = filePath.trimmed();
+    if (path.startsWith("file://"))
+        path = QUrl(path).toLocalFile();
+    else if (path.startsWith("~/"))
+        path = QDir::homePath() + path.mid(1);
+    if (path.isEmpty()) {
+        setMessage(tr("Cover file is required"));
+        return false;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        setMessage(tr("Could not read the cover file"));
+        return false;
+    }
+    const QByteArray data = file.readAll();
+    if (data.isEmpty()) {
+        setMessage(tr("Cover image is empty"));
+        return false;
+    }
+    return storeCover(albumId, data);
+}
+
+bool Backend::clearAlbumCover(int albumId) {
+    if (!albumExists(albumId)) {
+        setMessage(tr("Select an album first"));
+        return false;
+    }
+    if (!prepare("UPDATE records SET cover_image = NULL WHERE record_id = ?", {albumId}))
+        return false;
+    m_albumId = albumId;
+    refresh();
+    setMessage(tr("Cover removed"));
+    return true;
+}
+
+void Backend::saveFetchedCover(int albumId, const QUrl &url, const QByteArray &data,
+                               const QString &error) {
+    Q_UNUSED(url)
+    if (!error.isEmpty()) {
+        setMessage(tr("Cover download failed: %1").arg(error));
+        return;
+    }
+    setAlbumCoverData(albumId, data);
 }
 
 bool Backend::createSong(int albumId, const QString &title, int disc, const QString &side,

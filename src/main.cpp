@@ -41,6 +41,13 @@ int main(int argc, char *argv[]) {
         lookup.setDiscogsUrl(QUrl(qEnvironmentVariable("VINYL_DISCOGS_URL")));
     if (!qEnvironmentVariableIsEmpty("VINYL_MUSICBRAINZ_URL"))
         lookup.setMusicbrainzUrl(QUrl(qEnvironmentVariable("VINYL_MUSICBRAINZ_URL")));
+    if (!qEnvironmentVariableIsEmpty("VINYL_COVERART_URL"))
+        lookup.setCoverArtUrl(QUrl(qEnvironmentVariable("VINYL_COVERART_URL")));
+
+    // Image bytes never need to cross into QML: the lookup downloads them, and
+    // the backend stores them with the album before QML shows the new preview.
+    QObject::connect(&lookup, &OnlineLookup::coverFetched,
+                     &backend, &Backend::saveFetchedCover);
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

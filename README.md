@@ -13,8 +13,11 @@ It is made for Omarchy Linux and use the colors from the current Omarchy theme.
   are respected: an artist with albums cannot be deleted until its albums are
   gone; deleting an album removes its tracks.
 - Show an album's year, catalog number, features, and date added.
-- Import an album's year, catalog number, features, and track list from Discogs
-  or MusicBrainz in the new/edit album dialog.
+- Import an album's year, catalog number, features, track list, and cover art
+  from Discogs or MusicBrainz in the new/edit album dialog.
+- Add or replace an album cover from an image URL or a local image path, and
+  see it at the top of the album details. Covers are stored with the collection
+  in the SQLite database.
 
 The window opens its database at `~/.local/share/omarchy-vinyl/vinyl.db`. The
 `database_path` in `~/.config/omarchy-vinyl/config.toml` overrides that when
@@ -31,7 +34,17 @@ replaces its track list with the imported one.
 MusicBrainz works without credentials. For Discogs, set `discogs_token` in
 `~/.config/omarchy-vinyl/config.toml` or export `DISCOGS_TOKEN`. The
 `musicbrainz_user_agent` config key (or `MUSICBRAINZ_USER_AGENT`) is used when
-available.
+available. Cover art comes from Discogs images or the MusicBrainz Cover Art
+Archive; `VINYL_COVERART_URL` can point the latter at another server.
+
+## Album covers
+
+Select an album and use **Add cover** above its details. Paste any HTTP(S)
+image URL and click **Fetch from URL**, or enter a local image path and click
+**Use local file**. The imported release's cover is fetched automatically when
+you save an album after importing metadata. **Remove cover** clears it. The
+image is saved in `vinyl.db`, so moving or deleting the source file later does
+not break the collection.
 
 ## Shortcuts
 

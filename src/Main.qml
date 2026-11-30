@@ -25,7 +25,8 @@ ApplicationWindow {
     readonly property color foreground: theme.foreground
     readonly property int fs: Math.max(11, theme.textSize)
     readonly property bool typing: albumDialog.opened || artistDialog.opened || trackDialog.opened
-                                   || importDialog.opened || confirmDialog.opened || help.opened
+                                   || importDialog.opened || coverDialog.opened
+                                   || confirmDialog.opened || help.opened
 
     // Every action is an icon button; the old caption is kept as the accessible
     // name and shown in a themed popup so the icons stay discoverable.
@@ -151,6 +152,13 @@ ApplicationWindow {
         importDialog.results = []
         importDialog.statusText = ""
         importDialog.open()
+    }
+
+    function openCoverDialog() {
+        coverUrlField.text = ""
+        coverFileField.text = ""
+        coverDialog.statusText = ""
+        coverDialog.open()
     }
 
     function askDeleteAlbum() {
@@ -479,6 +487,65 @@ ApplicationWindow {
                             }
                         }
 
+                        ColumnLayout {
+                            Layout.preferredWidth: coverFrame.coverSize
+                            visible: backend.album.itemId > 0
+                            spacing: 6
+                            LayoutMirroring.enabled: win.rightToLeft
+
+                            Rectangle {
+                                id: coverFrame
+                                objectName: "coverFrame"
+                                property int coverSize: Math.max(128, Math.min(192, win.fs * 12))
+                                Layout.preferredWidth: coverSize
+                                Layout.preferredHeight: coverSize
+                                color: win.card
+                                border.color: win.line
+                                radius: theme.radius
+                                Image {
+                                    id: albumCoverImage
+                                    objectName: "albumCoverImage"
+                                    anchors.fill: parent
+                                    anchors.margins: 4
+                                    source: backend.coverImageUrl
+                                    visible: backend.hasCover
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                }
+                                Label {
+                                    anchors.centerIn: parent
+                                    visible: !backend.hasCover
+                                    text: qsTr("No cover")
+                                    color: win.dim
+                                    font.pixelSize: win.fs
+                                    wrapMode: Text.Wrap
+                                    horizontalAlignment: Text.AlignHCenter
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignHCenter
+                                spacing: 8
+                                IconButton {
+                                    id: addCoverButton
+                                    objectName: "addCoverButton"
+                                    text: qsTr("Add cover")
+                                    icon.source: "qrc:/icons/cover-download.svg"
+                                    enabled: backend.album.itemId > 0
+                                    onClicked: win.openCoverDialog()
+                                }
+                                IconButton {
+                                    id: removeCoverButton
+                                    objectName: "removeCoverButton"
+                                    text: qsTr("Remove cover")
+                                    icon.source: "qrc:/icons/delete.svg"
+                                    enabled: backend.album.itemId > 0 && backend.hasCover
+                                    onClicked: backend.clearAlbumCover(backend.album.itemId)
+                                }
+                            }
+                        }
+
                         Label {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -655,6 +722,7 @@ ApplicationWindow {
         property int albumId: -1
         property bool hasImported: false
         property var importedTracks: []
+        property string coverUrl: ""
         standardButtons: Dialog.Ok | Dialog.Cancel
 
         background: Rectangle {
@@ -667,6 +735,7 @@ ApplicationWindow {
             var i, index = 1
             albumDialog.hasImported = false
             albumDialog.importedTracks = []
+            albumDialog.coverUrl = ""
             if (albumDialog.albumId > 0) {
                 albumTitleField.text = backend.album.title || ""
                 albumYearField.text = String(backend.album.year || 1900)
@@ -706,6 +775,8 @@ ApplicationWindow {
                 if (albumDialog.hasImported
                         && !backend.setSongs(albumDialog.albumId, albumDialog.importedTracks))
                     return
+                if (albumDialog.coverUrl !== "")
+                    lookup.fetchCover(albumDialog.albumId, albumDialog.coverUrl)
                 albumDialog.close()
             }
         }
@@ -832,6 +903,7 @@ ApplicationWindow {
                 albumFeaturesField.text = release.features || ""
                 albumDialog.importedTracks = tracks
                 albumDialog.hasImported = true
+                albumDialog.coverUrl = release.coverUrl || ""
                 importDialog.close()
             }
         }
@@ -977,6 +1049,124 @@ ApplicationWindow {
                         importDialog.statusText = qsTr("Loading %1...").arg(importDialog.sourceName())
                         lookup.loadRelease(importDialog.sourceName(), selected.id)
                     }
+                    Material.roundedScale: theme.radius
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: coverDialog
+        objectName: "coverDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Album cover")
+        Material.roundedScale: theme.radius
+        implicitWidth: 560
+        implicitHeight: Math.min(win.height - 60, Math.max(360, 300 + win.fs * 8))
+        property string statusText: ""
+
+        background: Rectangle {
+            color: theme.background
+            border.color: win.line
+            radius: theme.radius
+        }
+
+        Connections {
+            target: backend
+            function onMessageChanged() { coverDialog.statusText = backend.message }
+            function onCoverChanged() {
+                if (backend.hasCover && coverDialog.opened)
+                    coverDialog.close()
+            }
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                text: qsTr("Fetch a cover from a URL")
+                color: win.dim
+                font.pixelSize: win.fs - 1
+            }
+            TextField {
+                id: coverUrlField
+                objectName: "coverUrlField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Cover image URL")
+                Material.roundedScale: theme.radius
+                onAccepted: fetchCoverButton.clicked()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    id: fetchCoverButton
+                    objectName: "fetchCoverButton"
+                    text: qsTr("Fetch from URL")
+                    enabled: backend.album.itemId > 0
+                    onClicked: {
+                        const url = coverUrlField.text.trim()
+                        if (url === "") {
+                            coverDialog.statusText = qsTr("Cover URL is required")
+                            return
+                        }
+                        coverDialog.statusText = qsTr("Fetching cover...")
+                        lookup.fetchCover(backend.album.itemId, url)
+                    }
+                    Material.roundedScale: theme.radius
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            Label {
+                id: coverStatusLabel
+                objectName: "coverStatusLabel"
+                Layout.fillWidth: true
+                text: coverDialog.statusText
+                color: coverDialog.statusText ? win.foreground : win.dim
+                font.pixelSize: win.fs - 1
+                font.bold: coverDialog.statusText !== ""
+                wrapMode: Text.Wrap
+            }
+
+            Label {
+                text: qsTr("Or use a local image")
+                color: win.dim
+                font.pixelSize: win.fs - 1
+            }
+            TextField {
+                id: coverFileField
+                objectName: "coverFileField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Local image path")
+                Material.roundedScale: theme.radius
+                onAccepted: loadCoverFileButton.clicked()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    id: loadCoverFileButton
+                    objectName: "loadCoverFileButton"
+                    text: qsTr("Use local file")
+                    enabled: backend.album.itemId > 0
+                    onClicked: backend.setAlbumCoverFromFile(backend.album.itemId, coverFileField.text)
+                    Material.roundedScale: theme.radius
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            Item { Layout.fillHeight: true }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Close")
+                    onClicked: coverDialog.close()
                     Material.roundedScale: theme.radius
                 }
             }
