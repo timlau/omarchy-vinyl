@@ -28,9 +28,11 @@ ApplicationWindow {
                                    || confirmDialog.opened || help.opened
 
     // Every action is an icon button; the old caption is kept as the accessible
-    // name and shown as a tooltip so the icons stay discoverable.
+    // name and shown in a themed popup so the icons stay discoverable.
     component IconButton: Button {
+        id: control
         display: Button.IconOnly
+        hoverEnabled: true
         focusPolicy: Qt.NoFocus
         Material.roundedScale: theme.radius
         Layout.preferredWidth: 48
@@ -41,10 +43,52 @@ ApplicationWindow {
                                    : highlighted ? theme.accentForeground
                                    : win.foreground
         icon.color: iconColor
-        ToolTip.text: text
-        ToolTip.visible: hovered
-        ToolTip.delay: 400
-        ToolTip.timeout: 3000
+
+        function showTip() {
+            const below = control.mapToItem(Overlay.overlay, 0, control.height)
+            tip.x = Math.max(4, Math.min(below.x + (control.width - tip.implicitWidth) / 2,
+                                         Overlay.overlay.width - tip.implicitWidth - 4))
+            let y = below.y + 6
+            if (y + tip.implicitHeight > Overlay.overlay.height - 4)
+                y = control.mapToItem(Overlay.overlay, 0, 0).y - tip.implicitHeight - 6
+            tip.y = Math.max(4, y)
+            tip.open()
+        }
+        function closeTip() {
+            tipTimer.stop()
+            tip.close()
+        }
+        onHoveredChanged: {
+            if (hovered)
+                tipTimer.start()
+            else
+                closeTip()
+        }
+        onPressed: closeTip()
+
+        Timer {
+            id: tipTimer
+            interval: 450
+            onTriggered: control.showTip()
+        }
+        Popup {
+            id: tip
+            objectName: control.objectName ? control.objectName + "Tip" : "iconTip"
+            parent: Overlay.overlay
+            focus: false
+            padding: 8
+            closePolicy: Popup.NoAutoClose
+            background: Rectangle {
+                color: win.card
+                border.color: win.line
+                radius: theme.radius
+            }
+            contentItem: Label {
+                text: control.text
+                color: win.foreground
+                font.pixelSize: win.fs - 1
+            }
+        }
     }
 
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
@@ -601,6 +645,8 @@ ApplicationWindow {
         modal: true
         title: albumId > 0 ? qsTr("Edit album") : qsTr("New album")
         Material.roundedScale: theme.radius
+        implicitWidth: 640
+        implicitHeight: Math.min(win.height - 60, Math.max(620, 380 + win.fs * 12))
         property int albumId: -1
         standardButtons: Dialog.Ok | Dialog.Cancel
 
@@ -614,7 +660,7 @@ ApplicationWindow {
             var i, index = 1
             if (albumDialog.albumId > 0) {
                 albumTitleField.text = backend.album.title || ""
-                albumYearField.value = backend.album.year || 1900
+                albumYearField.text = String(backend.album.year || 1900)
                 albumCatalogField.text = backend.album.catalog || ""
                 albumFeaturesField.text = backend.album.features || ""
                 for (i = 0; i < artistCombo.count; ++i)
@@ -624,7 +670,7 @@ ApplicationWindow {
                     }
             } else {
                 albumTitleField.text = ""
-                albumYearField.value = new Date().getFullYear()
+                albumYearField.text = String(new Date().getFullYear())
                 albumCatalogField.text = ""
                 albumFeaturesField.text = ""
                 if (backend.artist.itemId > 0)
@@ -639,18 +685,19 @@ ApplicationWindow {
         }
 
         onAccepted: {
+            const year = Number(albumYearField.text)
             const ok = albumDialog.albumId > 0
                 ? backend.updateAlbum(albumDialog.albumId, artistCombo.currentValue, albumTitleField.text,
-                                      albumYearField.value, albumCatalogField.text, albumFeaturesField.text)
+                                      year, albumCatalogField.text, albumFeaturesField.text)
                 : backend.createAlbum(artistCombo.currentValue, albumTitleField.text,
-                                      albumYearField.value, albumCatalogField.text, albumFeaturesField.text)
+                                      year, albumCatalogField.text, albumFeaturesField.text)
             if (ok)
                 albumDialog.close()
         }
 
         ColumnLayout {
-            implicitWidth: 440
-            spacing: 10
+            anchors.fill: parent
+            spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
@@ -670,11 +717,12 @@ ApplicationWindow {
                 placeholderText: qsTr("Title")
                 Material.roundedScale: theme.radius
             }
-            SpinBox {
+            TextField {
                 id: albumYearField
+                objectName: "albumYearField"
                 Layout.fillWidth: true
-                from: 1900
-                to: 2100
+                placeholderText: qsTr("Year")
+                validator: IntValidator { bottom: 1900; top: 2100 }
                 Material.roundedScale: theme.radius
             }
             TextField {
@@ -689,6 +737,7 @@ ApplicationWindow {
                 placeholderText: qsTr("Features (comma separated)")
                 Material.roundedScale: theme.radius
             }
+            Item { Layout.fillHeight: true }
         }
     }
 
@@ -738,6 +787,8 @@ ApplicationWindow {
         modal: true
         title: trackId > 0 ? qsTr("Edit track") : qsTr("Add track")
         Material.roundedScale: theme.radius
+        implicitWidth: 560
+        implicitHeight: Math.min(win.height - 60, Math.max(480, 340 + win.fs * 10))
         property int trackId: -1
         standardButtons: Dialog.Ok | Dialog.Cancel
 
@@ -775,21 +826,27 @@ ApplicationWindow {
         }
 
         ColumnLayout {
-            implicitWidth: 380
-            spacing: 10
+            anchors.fill: parent
+            spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            TextField {
-                id: trackTitleField
-                objectName: "trackTitleField"
+            GridLayout {
                 Layout.fillWidth: true
-                placeholderText: qsTr("Title")
-                Material.roundedScale: theme.radius
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
+                columns: 2
+                rowSpacing: 10
+                columnSpacing: 14
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
+
+                Label { text: qsTr("Title"); color: win.dim; font.pixelSize: win.fs - 1 }
+                TextField {
+                    id: trackTitleField
+                    objectName: "trackTitleField"
+                    Layout.fillWidth: true
+                    Material.roundedScale: theme.radius
+                }
+                Label { text: qsTr("Disc"); color: win.dim; font.pixelSize: win.fs - 1 }
                 SpinBox {
                     id: trackDiscField
                     Layout.fillWidth: true
@@ -797,12 +854,14 @@ ApplicationWindow {
                     to: 20
                     Material.roundedScale: theme.radius
                 }
+                Label { text: qsTr("Side"); color: win.dim; font.pixelSize: win.fs - 1 }
                 ComboBox {
                     id: trackSideCombo
                     Layout.fillWidth: true
                     model: ["A", "B"]
                     Material.roundedScale: theme.radius
                 }
+                Label { text: qsTr("Placement"); color: win.dim; font.pixelSize: win.fs - 1 }
                 SpinBox {
                     id: trackPlacementField
                     Layout.fillWidth: true
@@ -810,13 +869,15 @@ ApplicationWindow {
                     to: 99
                     Material.roundedScale: theme.radius
                 }
+                Label { text: qsTr("Playtime (M:SS)"); color: win.dim; font.pixelSize: win.fs - 1 }
+                TextField {
+                    id: trackPlaytimeField
+                    objectName: "trackPlaytimeField"
+                    Layout.fillWidth: true
+                    Material.roundedScale: theme.radius
+                }
             }
-            TextField {
-                id: trackPlaytimeField
-                Layout.fillWidth: true
-                placeholderText: qsTr("Playtime (M:SS)")
-                Material.roundedScale: theme.radius
-            }
+            Item { Layout.fillHeight: true }
         }
     }
 

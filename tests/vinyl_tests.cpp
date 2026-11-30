@@ -590,22 +590,46 @@ private slots:
             const QUrl source = QQmlProperty(button, "icon.source").read().toUrl();
             QVERIFY2(source.toString().startsWith("qrc:/icons/"), qPrintable(source.toString()));
             QVERIFY2(QQmlProperty(button, "icon.width").read().toInt() >= 32, name);
+            auto *tip = window->findChild<QObject *>(QString(name) + "Tip");
+            QVERIFY2(tip, name);
+            auto *tipLabel = tip->property("contentItem").value<QQuickItem *>();
+            QCOMPARE(tipLabel->property("text").toString(), button->property("text").toString());
         }
-        QStringList tooltips;
-        for (auto *object : window->findChildren<QObject *>())
-            if (object->inherits("QQuickToolTipAttached"))
-                tooltips << object->property("text").toString();
-        for (const char *label : {"New album", "New artist", "Shortcuts", "Edit album",
-                                  "Delete album", "Add track", "Edit track", "Delete track"})
-            QVERIFY2(tooltips.contains(label), label);
+        auto *tip = window->findChild<QObject *>("newAlbumButtonTip");
+        QVERIFY(tip);
+        QTest::mouseMove(window, center.toPoint());
+        QTRY_VERIFY(newAlbumButton->property("hovered").toBool());
+        QTRY_VERIFY(tip->property("visible").toBool());
+        QTRY_VERIFY(tip->property("opacity").toDouble() > 0.9);
+        auto *tipItem = tip->property("contentItem").value<QQuickItem *>();
+        QVERIFY(tipItem);
+        const QPointF tipPos = tipItem->mapToScene(QPointF(0, 0));
+        QVERIFY2(tipPos.x() >= 0 && tipPos.x() < window->width(),
+                 qPrintable(QString("tip x %1").arg(tipPos.x())));
+        QVERIFY2(tipPos.y() >= 0 && tipPos.y() < window->height(),
+                 qPrintable(QString("tip y %1").arg(tipPos.y())));
+        QVERIFY(QMetaObject::invokeMethod(newAlbumButton, "closeTip"));
+        QTRY_VERIFY(!tip->property("visible").toBool());
+
+        auto *trackDialog = window->findChild<QObject *>("trackDialog");
+        QVERIFY(trackDialog);
+        QVERIFY2(trackDialog->property("implicitHeight").toInt() >= 450,
+                 qPrintable(QString::number(trackDialog->property("implicitHeight").toInt())));
+
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
         QTRY_VERIFY(dialog->property("opened").toBool());
-        auto *titleField = item(dialog->property("contentItem").value<QQuickItem *>(), "albumTitleField");
-        QVERIFY(titleField);
+        QVERIFY2(dialog->property("width").toInt() >= 580, qPrintable(QString::number(dialog->property("width").toInt())));
+        QVERIFY2(dialog->property("height").toInt() >= 600, qPrintable(QString::number(dialog->property("height").toInt())));
+        auto *content = dialog->property("contentItem").value<QQuickItem *>();
+        auto *titleField = item(content, "albumTitleField");
+        auto *yearField = item(content, "albumYearField");
+        QVERIFY(titleField && yearField);
         titleField->setProperty("text", "Kind of Blue");
+        yearField->setProperty("text", "1975");
         QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
         QVERIFY2(backend.albumCount() == 2, qPrintable(backend.message()));
         QCOMPARE(backend.album().value("title").toString(), QString("Kind of Blue"));
+        QCOMPARE(backend.album().value("year").toInt(), 1975);
         // A Material dialog animates out: `opened` drops at once, `visible` later.
         QTRY_VERIFY(!dialog->property("visible").toBool());
 
