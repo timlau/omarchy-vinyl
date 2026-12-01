@@ -38,6 +38,7 @@
   "Could not open database: %1": "Could not open database: %1",
   "Could not read the cover file": "Could not read the cover file",
   "Could not read the service response": "Could not read the service response",
+  "Copy artist name": "Copy artist name",
   "Cover URL is required": "Cover URL is required",
   "Cover URL must use HTTP or HTTPS": "Cover URL must use HTTP or HTTPS",
   "Cover added": "Cover added",

@@ -61,6 +61,7 @@ public slots:
     void selectArtist(int artistId);
     void selectAlbum(int albumId);
     void selectTrack(int trackId);
+    void copyArtistName();
     void refresh();
 
     bool createArtist(const QString &name);

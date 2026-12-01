@@ -1,5 +1,7 @@
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -966,6 +968,20 @@ private slots:
         clickItem(window, pinkRow);
         QCOMPARE(backend.artist().value("name").toString(), QString("Pink Floyd"));
         QCOMPARE(albumList->property("count").toInt(), 2);
+
+        auto *copyArtistNameShortcut = window->findChild<QObject *>("copyArtistNameShortcut");
+        QVERIFY(copyArtistNameShortcut);
+        QCOMPARE(QQmlProperty(copyArtistNameShortcut, "sequence").read().toString(),
+                 QString("Meta+C"));
+        auto *clipboard = QGuiApplication::clipboard();
+        QVERIFY(clipboard);
+        clipboard->clear();
+        QTest::keyClick(window, Qt::Key_C, Qt::MetaModifier);
+        QCOMPARE(clipboard->text(), QString("Pink Floyd"));
+
+        clipboard->clear();
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(clipboard->text(), QString("Pink Floyd"));
 
         auto *albumRow = delegateWithId(albumList, darkSide);
         QVERIFY(albumRow);

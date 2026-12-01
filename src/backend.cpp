@@ -3,10 +3,12 @@
 #include "appconfig.h"
 
 #include <QByteArray>
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QSqlError>
 #include <QStringList>
 #include <utility>
@@ -285,6 +287,14 @@ void Backend::reloadLists() {
 
 void Backend::refresh() {
     reloadLists();
+}
+
+void Backend::copyArtistName() {
+    if (m_artistId <= 0)
+        return;
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    if (clipboard)
+        clipboard->setText(m_artist.value("name").toString());
 }
 
 void Backend::setSearchText(const QString &text) {

@@ -104,6 +104,18 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+T"; enabled: !win.typing && backend.album.itemId > 0; onActivated: openTrackDialog(-1) }
     Shortcut { sequence: "Ctrl+D"; enabled: !win.typing && backend.album.itemId > 0; onActivated: askDeleteAlbum() }
     Shortcut { sequence: "Ctrl+Backspace"; enabled: !win.typing && backend.artist.itemId > 0; onActivated: askDeleteArtist() }
+    Shortcut {
+        objectName: "copyArtistNameShortcut"
+        sequence: "Meta+C" // Qt's portable name for the Super key on Linux.
+        enabled: !win.typing && !searchField.activeFocus && backend.artist.itemId > 0
+        onActivated: backend.copyArtistName()
+    }
+    Shortcut {
+        objectName: "copyArtistNameControlShortcut"
+        sequence: "Ctrl+C" // Omarchy's Super+C sends Ctrl+C to the focused app.
+        enabled: !win.typing && !searchField.activeFocus && backend.artist.itemId > 0
+        onActivated: backend.copyArtistName()
+    }
 
     function idAt(list, row) {
         return list.model.data(list.model.index(row, 0), backend.itemIdRole)
@@ -1424,6 +1436,7 @@ ApplicationWindow {
                     { keys: "Ctrl+T", action: qsTr("Add track") },
                     { keys: "Ctrl+D", action: qsTr("Delete album") },
                     { keys: "Ctrl+Backspace", action: qsTr("Delete artist") },
+                    { keys: "Super+C", action: qsTr("Copy artist name") },
                     { keys: "Ctrl+Q", action: qsTr("Quit") }
                 ]
                 delegate: RowLayout {

@@ -38,6 +38,7 @@
   "Could not open database: %1": "Kunne ikke åbne databasen: %1",
   "Could not read the cover file": "Kunne ikke læse coverfilen",
   "Could not read the service response": "Kunne ikke læse tjenestens svar",
+  "Copy artist name": "Kopiér kunstnernavn",
   "Cover URL is required": "Cover-URL er påkrævet",
   "Cover URL must use HTTP or HTTPS": "Cover-URL skal bruge HTTP eller HTTPS",
   "Cover added": "Cover tilføjet",
