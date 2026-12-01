@@ -129,6 +129,29 @@ ApplicationWindow {
             }
     }
 
+    function escapeHtml(s) {
+        return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    }
+
+    function highlightText(s, query) {
+        s = String(s || "")
+        query = String(query || "").trim()
+        if (!query)
+            return escapeHtml(s)
+        const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        const re = new RegExp(escapedQuery, "ig")
+        let result = ""
+        let last = 0
+        let m
+        while ((m = re.exec(s)) !== null) {
+            result += escapeHtml(s.slice(last, m.index))
+            result += "<b>" + escapeHtml(m[0]) + "</b>"
+            last = m.index + m[0].length
+        }
+        result += escapeHtml(s.slice(last))
+        return result
+    }
+
     function openAlbumDialog(id) {
         albumDialog.albumId = id > 0 ? id : -1
         albumDialog.open()
@@ -244,6 +267,21 @@ ApplicationWindow {
                         else
                             artistList.forceActiveFocus()
                     }
+                    rightPadding: clearSearchButton.visible ? clearSearchButton.implicitWidth + 12 : 12
+
+                    IconButton {
+                        id: clearSearchButton
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: searchField.text.length > 0
+                        text: qsTr("Clear search")
+                        icon.source: "qrc:/icons/clear-search.svg"
+                        icon.width: 24
+                        icon.height: 24
+                        background: null
+                        onClicked: searchField.text = ""
+                    }
                 }
 
                 IconButton {
@@ -325,7 +363,8 @@ ApplicationWindow {
                                     spacing: 8
                                     Label {
                                         Layout.fillWidth: true
-                                        text: name
+                                        text: highlightText(name, backend.searchText)
+                                        textFormat: Text.RichText
                                         color: selected ? theme.accentForeground : win.foreground
                                         font.pixelSize: win.fs
                                         elide: Text.ElideRight
@@ -403,10 +442,10 @@ ApplicationWindow {
                                     spacing: 2
                                     Label {
                                         Layout.fillWidth: true
-                                        text: title
+                                        text: highlightText(title, backend.searchText)
+                                        textFormat: Text.RichText
                                         color: selected ? theme.accentForeground : win.foreground
                                         font.pixelSize: win.fs
-                                        font.bold: true
                                         elide: Text.ElideRight
                                     }
                                     RowLayout {
@@ -414,7 +453,8 @@ ApplicationWindow {
                                         spacing: 8
                                         Label {
                                             Layout.fillWidth: true
-                                            text: backend.artist.itemId > 0 ? year : artist + " · " + year
+                                            text: highlightText(String(year), backend.searchText)
+                                            textFormat: Text.RichText
                                             color: selected ? theme.accentForeground : win.dim
                                             font.pixelSize: win.fs - 2
                                             elide: Text.ElideRight
@@ -565,15 +605,15 @@ ApplicationWindow {
                             columnSpacing: 14
 
                             Label { text: qsTr("Artist"); color: win.dim; font.pixelSize: win.fs - 1 }
-                            Label { Layout.fillWidth: true; text: backend.album.artist || ""; elide: Text.ElideRight; font.pixelSize: win.fs }
+                            Label { Layout.fillWidth: true; text: highlightText(backend.album.artist || "", backend.searchText); textFormat: Text.RichText; elide: Text.ElideRight; font.pixelSize: win.fs }
                             Label { text: qsTr("Title"); color: win.dim; font.pixelSize: win.fs - 1 }
-                            Label { Layout.fillWidth: true; text: backend.album.title || ""; elide: Text.ElideRight; font.pixelSize: win.fs }
+                            Label { Layout.fillWidth: true; text: highlightText(backend.album.title || "", backend.searchText); textFormat: Text.RichText; elide: Text.ElideRight; font.pixelSize: win.fs }
                             Label { text: qsTr("Year"); color: win.dim; font.pixelSize: win.fs - 1 }
                             Label { text: backend.album.year || ""; font.pixelSize: win.fs }
                             Label { text: qsTr("Catalog number"); color: win.dim; font.pixelSize: win.fs - 1 }
                             Label { Layout.fillWidth: true; text: backend.album.catalog || "—"; elide: Text.ElideRight; font.pixelSize: win.fs }
                             Label { text: qsTr("Features"); color: win.dim; font.pixelSize: win.fs - 1 }
-                            Label { Layout.fillWidth: true; text: backend.album.features || "—"; wrapMode: Text.Wrap; font.pixelSize: win.fs }
+                            Label { Layout.fillWidth: true; text: highlightText(backend.album.features || "—", backend.searchText); textFormat: Text.RichText; wrapMode: Text.Wrap; font.pixelSize: win.fs }
                             Label { text: qsTr("Added"); color: win.dim; font.pixelSize: win.fs - 1 }
                             Label { Layout.fillWidth: true; text: (backend.album.added || "").slice(0, 10); font.pixelSize: win.fs }
                         }
@@ -648,7 +688,8 @@ ApplicationWindow {
                                     }
                                     Label {
                                         Layout.fillWidth: true
-                                        text: title
+                                        text: highlightText(title, backend.searchText)
+                                        textFormat: Text.RichText
                                         color: selected ? theme.accentForeground : win.foreground
                                         elide: Text.ElideRight
                                         font.pixelSize: win.fs

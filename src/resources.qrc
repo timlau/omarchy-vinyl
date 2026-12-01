@@ -8,6 +8,7 @@
         <file alias="icons/delete.svg">icons/delete.svg</file>
         <file alias="icons/add-track.svg">icons/add-track.svg</file>
         <file alias="icons/cover-download.svg">icons/cover-download.svg</file>
+        <file alias="icons/clear-search.svg">icons/clear-search.svg</file>
         <file alias="icons/help.svg">icons/help.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
