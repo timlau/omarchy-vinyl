@@ -1076,7 +1076,8 @@ private slots:
             QVERIFY2(!button->property("text").toString().isEmpty(), name);
             const QUrl source = QQmlProperty(button, "icon.source").read().toUrl();
             QVERIFY2(source.toString().startsWith("qrc:/icons/"), qPrintable(source.toString()));
-            QVERIFY2(QQmlProperty(button, "icon.width").read().toInt() >= 32, name);
+            QCOMPARE(QQmlProperty(button, "icon.width").read().toInt(), 24);
+            QCOMPARE(QQmlProperty(button, "icon.height").read().toInt(), 24);
             auto *tip = window->findChild<QObject *>(QString(name) + "Tip");
             QVERIFY2(tip, name);
             auto *tipLabel = tip->property("contentItem").value<QQuickItem *>();

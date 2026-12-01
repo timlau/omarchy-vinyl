@@ -24,6 +24,7 @@ ApplicationWindow {
     readonly property color dim: theme.colors.muted || theme.foreground
     readonly property color foreground: theme.foreground
     readonly property int fs: Math.max(11, theme.textSize)
+    readonly property int iconSize: 24
     readonly property bool typing: albumDialog.opened || artistDialog.opened || trackDialog.opened
                                    || importDialog.opened || coverDialog.opened
                                    || confirmDialog.opened || help.opened
@@ -38,8 +39,8 @@ ApplicationWindow {
         Material.roundedScale: theme.radius
         Layout.preferredWidth: 48
         Layout.preferredHeight: 48
-        icon.width: 36
-        icon.height: 36
+        icon.width: win.iconSize
+        icon.height: win.iconSize
         property color iconColor: !enabled ? win.dim
                                    : highlighted ? theme.accentForeground
                                    : win.foreground
@@ -277,8 +278,6 @@ ApplicationWindow {
                         visible: searchField.text.length > 0
                         text: qsTr("Clear search")
                         icon.source: "qrc:/icons/clear-search.svg"
-                        icon.width: 24
-                        icon.height: 24
                         background: null
                         onClicked: searchField.text = ""
                     }
