@@ -496,7 +496,7 @@ ApplicationWindow {
                             Rectangle {
                                 id: coverFrame
                                 objectName: "coverFrame"
-                                property int coverSize: Math.max(128, Math.min(192, win.fs * 12))
+                                property int coverSize: 270
                                 Layout.preferredWidth: coverSize
                                 Layout.preferredHeight: coverSize
                                 color: win.card

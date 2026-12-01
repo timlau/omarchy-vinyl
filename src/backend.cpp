@@ -155,8 +155,11 @@ void Backend::loadArtists() {
                   "FROM artists a";
     QVariantList params;
     if (!m_search.trimmed().isEmpty()) {
-        sql += " WHERE a.name LIKE ?";
-        params << like(m_search);
+        sql += " WHERE (a.name LIKE ? OR EXISTS (SELECT 1 FROM records r WHERE r.artist_id = a.artist_id "
+               "AND (r.title LIKE ? OR r.features LIKE ? OR EXISTS (SELECT 1 FROM songs s WHERE s.record_id = r.record_id "
+               "AND s.title LIKE ?))))";
+        const QString pattern = like(m_search);
+        params << pattern << pattern << pattern << pattern;
     }
     sql += " ORDER BY a.name";
 
@@ -287,7 +290,12 @@ void Backend::refresh() {
 void Backend::setSearchText(const QString &text) {
     if (m_search == text)
         return;
+    const QString trimmed = text.trimmed();
+    const bool wasSearching = !m_search.trimmed().isEmpty();
+    const bool nowSearching = !trimmed.isEmpty();
     m_search = text;
+    if (nowSearching && !wasSearching)
+        m_artistId = -1;
     emit searchTextChanged();
     reloadLists();
 }
