@@ -1,0 +1,42 @@
+# Maintainer: Tim Lau
+pkgname=omarchy-vinyl
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Track a personal collection of vinyl records'
+arch=('x86_64' 'aarch64')
+url='https://github.com/timlau/omarchy-vinyl'
+license=('MIT')
+depends=(
+  'hicolor-icon-theme'
+  'libzip'
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-svg'
+  'qt6-wayland'
+  'xdg-desktop-portal'
+)
+makedepends=('cmake' 'gcc' 'make' 'pkgconf')
+checkdepends=('dbus' 'ttf-liberation')
+source=("$pkgname-$pkgver.tar.gz")
+# make-source.sh builds this archive from the repository's own HEAD, so there is
+# no fixed upstream file to check against.
+sha256sums=('SKIP')
+options=('!debug')
+
+build() {
+  cd "$pkgname-$pkgver"
+  cmake -S . -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build --parallel
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  ctest --test-dir build --output-on-failure --no-tests=error
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  DESTDIR="$pkgdir" cmake --install build --prefix /usr
+}

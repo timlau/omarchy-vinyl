@@ -70,5 +70,27 @@ qmllint src/*.qml
 cmake --install build --prefix ~/.local   # puts the app in the launcher
 ```
 
-After installing, remove that local copy with `xargs rm < build/install_manifest.txt`
-once the packaged version is available, so the two don't shadow each other.
+## Package for Arch Linux
+
+The package recipe is in `packaging/`. It snapshots the committed git `HEAD`,
+runs the tests, and installs the binary, desktop entry, icon, and license under
+`/usr`.
+
+```sh
+cd packaging
+./make-source.sh            # snapshot the committed HEAD
+makepkg -s                  # build; -s installs missing build dependencies
+sudo pacman -U omarchy-vinyl-*.pkg.tar.zst
+```
+
+Run `./make-source.sh` again after committing changes, then rebuild with
+`makepkg`; uncommitted changes are not packaged. To build from another checkout,
+pass its path: `./make-source.sh /path/to/omarchy-vinyl`.
+
+A copy installed for one user with `cmake --install build --prefix ~/.local`
+shadows the package's desktop entry. From the repository root, remove it before
+installing the package:
+
+```sh
+xargs rm < build/install_manifest.txt
+```
