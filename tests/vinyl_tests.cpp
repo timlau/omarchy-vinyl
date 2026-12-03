@@ -593,6 +593,119 @@ private slots:
         QCOMPARE(reopened.albumCount(), 2);
     }
 
+    void backendExportsAndImportsTheWholeCollection() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("vinyl.db"));
+        QVERIFY(backend.createArtist("Pink Floyd"));
+        const int artistId = backend.artist().value("itemId").toInt();
+        QVERIFY(backend.createAlbum(artistId, "The Wall", 1979, "SMAL 1", "180g vinyl"));
+        const int albumId = backend.album().value("itemId").toInt();
+        QVERIFY(backend.createSong(albumId, "In the Flesh?", 1, "A", 1, "3:16"));
+        QVERIFY(backend.setAlbumCoverData(albumId, coverPng()));
+
+        const QUrl exported = QUrl::fromLocalFile(dir.filePath("collection.zip"));
+        QCOMPARE(backend.defaultExportFileUrl().fileName(),
+                 QString("vinyl-export-%1.zip").arg(QDate::currentDate().toString("yyyy-MM-dd")));
+        QVERIFY(backend.exportCollection(exported));
+        QCOMPARE(backend.message(), QString("Collection exported"));
+        QVERIFY(QFile::exists(exported.toLocalFile()));
+        QFile zipFile(exported.toLocalFile());
+        QVERIFY(zipFile.open(QIODevice::ReadOnly));
+        QCOMPARE(zipFile.read(2), QByteArray("PK"));
+        zipFile.close();
+
+        // Import replaces what the second collection already had, covers and
+        // all, so the two machines end up with the same library.
+        Backend other(dir.filePath("other.db"));
+        QVERIFY(other.createArtist("Old artist"));
+        QCOMPARE(other.artistCount(), 1);
+        QVERIFY(other.importCollection(exported));
+        QCOMPARE(other.message(), QString("Collection imported"));
+        QCOMPARE(other.artistCount(), 1);
+        QCOMPARE(other.albumCount(), 1);
+        QCOMPARE(other.trackCount(), 1);
+        const int importedArtistId =
+            other.artistsModel()->data(other.artistsModel()->index(1, 0), other.itemIdRole()).toInt();
+        other.selectArtist(importedArtistId);
+        QCOMPARE(other.artist().value("name").toString(), QString("Pink Floyd"));
+        other.selectAlbum(other.album().value("itemId").toInt());
+        QCOMPARE(other.album().value("title").toString(), QString("The Wall"));
+        QCOMPARE(other.album().value("year").toInt(), 1979);
+        QCOMPARE(other.album().value("catalog").toString(), QString("SMAL 1"));
+        QCOMPARE(other.track().value("title").toString(), QString("In the Flesh?"));
+        QVERIFY(other.hasCover());
+        QCOMPARE(other.coverImageUrl().toString().isEmpty(), false);
+    }
+
+    void backendMergesImportedCollection() {
+        QTemporaryDir dir;
+        Backend source(dir.filePath("source.db"));
+        QVERIFY(source.createArtist("Miles Davis"));
+        const int srcMilesId = source.artist().value("itemId").toInt();
+        QVERIFY(source.createAlbum(srcMilesId, "Kind of Blue", 1959, "CL 1355", ""));
+        const int srcBlueId = source.album().value("itemId").toInt();
+        QVERIFY(source.createSong(srcBlueId, "So What", 1, "A", 1, "9:22"));
+        QVERIFY(source.createSong(srcBlueId, "Freddie Freeloader", 1, "A", 2, "9:46"));
+        QVERIFY(source.createAlbum(srcMilesId, "Bitches Brew", 1970, "GP 26", ""));
+        const int srcBrewId = source.album().value("itemId").toInt();
+        QVERIFY(source.createSong(srcBrewId, "Pharaoh's Dance", 1, "A", 1, "20:05"));
+
+        QVERIFY(source.createArtist("Pink Floyd"));
+        const int srcFloydId = source.artist().value("itemId").toInt();
+        QVERIFY(source.createAlbum(srcFloydId, "The Wall", 1979, "SMAL 1", ""));
+        const int srcWallId = source.album().value("itemId").toInt();
+        QVERIFY(source.createSong(srcWallId, "In the Flesh?", 1, "A", 1, "3:16"));
+
+        const QUrl exported = QUrl::fromLocalFile(dir.filePath("merge.zip"));
+        QVERIFY(source.exportCollection(exported));
+
+        Backend target(dir.filePath("target.db"));
+        QVERIFY(target.createArtist("Miles Davis"));
+        const int dstMilesId = target.artist().value("itemId").toInt();
+        QVERIFY(target.createAlbum(dstMilesId, "Kind of Blue", 1959, "CL 1355", ""));
+        const int dstBlueId = target.album().value("itemId").toInt();
+        QVERIFY(target.createSong(dstBlueId, "So What", 1, "A", 1, "9:22"));
+
+        QVERIFY(target.importCollection(exported, true));
+        QCOMPARE(target.message(), QString("Collection merged: 2 album(s), 3 track(s) added"));
+        QCOMPARE(target.artistCount(), 2);
+        QCOMPARE(target.albumCount(), 3);
+        QCOMPARE(target.trackCount(), 4);
+
+        // Merging the same archive again adds nothing.
+        QVERIFY(target.importCollection(exported, true));
+        QCOMPARE(target.message(), QString("Collection merged: 0 album(s), 0 track(s) added"));
+        QCOMPARE(target.artistCount(), 2);
+        QCOMPARE(target.albumCount(), 3);
+        QCOMPARE(target.trackCount(), 4);
+    }
+
+    void backendRefusesUnsafeOrInvalidCollectionFiles() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("vinyl.db"));
+        QVERIFY(backend.createArtist("Pink Floyd"));
+        const QUrl current = QUrl::fromLocalFile(dir.filePath("vinyl.db"));
+
+        QVERIFY(!backend.exportCollection(QUrl()));
+        QCOMPARE(backend.message(), QString("Choose a file to export to"));
+        QVERIFY(!backend.exportCollection(current));
+        QCOMPARE(backend.message(), QString("Choose another file"));
+        QVERIFY(!backend.importCollection(QUrl()));
+        QCOMPARE(backend.message(), QString("Choose a file to import"));
+        QVERIFY(!backend.importCollection(current));
+        QCOMPARE(backend.message(), QString("Choose another file"));
+
+        QVERIFY(!backend.importCollection(QUrl::fromLocalFile(dir.filePath("missing.zip"))));
+        QCOMPARE(backend.message(), QString("Could not read the import file"));
+
+        // A non-zip file without the collection tables changes nothing.
+        QVERIFY(write(dir.filePath("notes.zip"), "this is not a collection"));
+        QVERIFY(!backend.importCollection(QUrl::fromLocalFile(dir.filePath("notes.zip"))));
+        QCOMPARE(backend.message(), QString("This file is not a Vinyl collection"));
+        QCOMPARE(backend.artistCount(), 1);
+        QCOMPARE(backend.artist().value("name").toString(), QString("Pink Floyd"));
+    }
+
     void onlineLookupSearchesDiscogsAndImportsTracks() {
         EnvGuard token("DISCOGS_TOKEN", "test-token");
         StubLookupServer server;
@@ -1083,7 +1196,7 @@ private slots:
         QVERIFY(dialog);
         const QPointF center = newAlbumButton->mapToScene(
             QPointF(newAlbumButton->width() / 2, newAlbumButton->height() / 2));
-        for (const char *name : {"newAlbumButton", "newArtistButton", "helpButton",
+        for (const char *name : {"newAlbumButton", "newArtistButton", "helpButton", "menuButton",
                                  "editAlbumButton", "deleteAlbumButton", "addTrackButton",
                                  "editTrackButton", "deleteTrackButton", "addCoverButton",
                                  "removeCoverButton"}) {
@@ -1154,6 +1267,27 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        auto *mainMenu = window->findChild<QObject *>("mainMenu");
+        auto *menuButton = item(window->contentItem(), "menuButton");
+        auto *exportItem = window->findChild<QObject *>("exportCollectionMenuItem");
+        auto *importItem = window->findChild<QObject *>("importCollectionMenuItem");
+        auto *exportDialog = window->findChild<QObject *>("collectionExportDialog");
+        auto *importDialog = window->findChild<QObject *>("collectionImportDialog");
+        auto *importModeDialog = window->findChild<QObject *>("importModeDialog");
+        auto *mergeImportRadio = window->findChild<QObject *>("mergeImportRadio");
+        QVERIFY(mainMenu && menuButton && exportItem && importItem && exportDialog && importDialog
+                && importModeDialog && mergeImportRadio);
+        QVERIFY(mergeImportRadio->property("checked").toBool());
+        QCOMPARE(exportDialog->property("defaultSuffix").toString(), QString("zip"));
+        QVERIFY(exportDialog->property("nameFilters").toStringList().contains(QString("Vinyl collection (*.zip)")));
+        QVERIFY(importDialog->property("nameFilters").toStringList().contains(QString("Vinyl collection (*.zip)")));
+        const QPointF menuCenter = menuButton->mapToScene(
+            QPointF(menuButton->width() / 2, menuButton->height() / 2));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, menuCenter.toPoint());
+        QTRY_VERIFY(mainMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!mainMenu->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

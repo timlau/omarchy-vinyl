@@ -5,13 +5,19 @@
 #include <QByteArray>
 #include <QClipboard>
 #include <QCryptographicHash>
+#include <QDate>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHash>
+#include <QSet>
 #include <QSqlError>
+#include <QStandardPaths>
 #include <QStringList>
+#include <QUuid>
 #include <utility>
+#include <zip.h>
 
 namespace {
 
@@ -31,30 +37,116 @@ QString like(const QString &text) {
     return "%" + text.trimmed() + "%";
 }
 
+bool extractCollectionDatabase(const QString &zipPath, const QString &destDbPath, QString *error,
+                               const QObject *context) {
+    int zipErr = 0;
+    zip_t *za = zip_open(QFile::encodeName(zipPath).constData(), ZIP_RDONLY, &zipErr);
+    if (!za) {
+        if (zipErr == ZIP_ER_NOZIP)
+            *error = context->tr("This file is not a Vinyl collection");
+        else if (zipErr == ZIP_ER_OPEN || zipErr == ZIP_ER_NOENT)
+            *error = context->tr("Could not read the import file");
+        else
+            *error = context->tr("The collection file is damaged");
+        return false;
+    }
+
+    zip_int64_t index = zip_name_locate(za, "vinyl.db", 0);
+    if (index < 0) {
+        const zip_int64_t count = zip_get_num_entries(za, 0);
+        for (zip_int64_t i = 0; i < count; ++i) {
+            const char *rawName = zip_get_name(za, i, 0);
+            if (!rawName)
+                continue;
+            const QString name = QString::fromUtf8(rawName);
+            if (!name.contains('/') && !name.contains('\\')
+                    && (name.endsWith(".db", Qt::CaseInsensitive)
+                        || name.endsWith(".sqlite", Qt::CaseInsensitive))) {
+                index = i;
+                break;
+            }
+        }
+    }
+
+    if (index < 0) {
+        zip_close(za);
+        *error = context->tr("This file is not a Vinyl collection");
+        return false;
+    }
+
+    zip_file_t *zf = zip_fopen_index(za, static_cast<zip_uint64_t>(index), 0);
+    if (!zf) {
+        zip_close(za);
+        *error = context->tr("The collection file is damaged");
+        return false;
+    }
+
+    QFile out(destDbPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        zip_fclose(zf);
+        zip_close(za);
+        *error = context->tr("Could not read the import file");
+        return false;
+    }
+
+    char buffer[65536];
+    zip_int64_t bytesRead = 0;
+    bool ok = true;
+    while ((bytesRead = zip_fread(zf, buffer, sizeof(buffer))) > 0) {
+        if (out.write(buffer, bytesRead) != bytesRead) {
+            ok = false;
+            *error = context->tr("Could not read the import file");
+            break;
+        }
+    }
+    if (ok && bytesRead < 0) {
+        ok = false;
+        *error = context->tr("The collection file is damaged");
+    }
+
+    out.close();
+    zip_fclose(zf);
+    zip_close(za);
+    if (!ok)
+        QFile::remove(destDbPath);
+    return ok;
+}
+
 } // namespace
 
 Backend::Backend(const QString &databasePath, QObject *parent)
     : QObject(parent) {
     static int connections = 0;
     m_connection = QString("vinyl-%1").arg(++connections);
-    m_db = QSqlDatabase::addDatabase("QSQLITE", m_connection);
-
     const QString path = databasePath.isEmpty() ? defaultDatabasePath() : databasePath;
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    m_db.setDatabaseName(path);
-    if (!m_db.open()) {
-        setMessage(tr("Could not open database: %1").arg(m_db.lastError().text()));
-        return;
-    }
-    createTables();
-    refresh();
+    if (openDatabase(path))
+        refresh();
 }
 
 Backend::~Backend() {
-    const QString connection = m_db.connectionName();
+    closeDatabase();
+}
+
+bool Backend::openDatabase(const QString &path) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    m_db = QSqlDatabase::addDatabase("QSQLITE", m_connection);
+    m_db.setDatabaseName(path);
+    if (!m_db.open()) {
+        setMessage(tr("Could not open database: %1").arg(m_db.lastError().text()));
+        m_db = QSqlDatabase();
+        QSqlDatabase::removeDatabase(m_connection);
+        return false;
+    }
+    createTables();
+    return true;
+}
+
+void Backend::closeDatabase() {
+    if (!m_db.isValid())
+        return;
     m_db.close();
     m_db = QSqlDatabase();
-    QSqlDatabase::removeDatabase(connection);
+    QSqlDatabase::removeDatabase(m_connection);
 }
 
 QString Backend::defaultDatabasePath() {
@@ -287,6 +379,520 @@ void Backend::reloadLists() {
 
 void Backend::refresh() {
     reloadLists();
+}
+
+// A collection file is an ordinary SQLite database with the three tables this
+// app writes. Checking it before replacing the user's collection keeps a stray
+// file from wiping a library.
+bool Backend::validateCollectionFile(const QString &path, QString *error) {
+    if (!QFileInfo::exists(path)) {
+        *error = tr("Could not read the import file");
+        return false;
+    }
+
+    const QString connection = QString("vinyl-import-%1")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    bool valid = false;
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connection);
+        db.setDatabaseName(path);
+        db.setConnectOptions("QSQLITE_OPEN_READONLY");
+        if (!db.open()) {
+            *error = tr("Could not read the import file");
+        } else {
+            const auto hasTable = [&db](const QString &name) {
+                QSqlQuery query(db);
+                query.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+                query.addBindValue(name);
+                return query.exec() && query.next();
+            };
+            const auto hasColumns = [&db](const QString &table, const QStringList &columns) {
+                QSqlQuery query(db);
+                if (!query.exec(QString("PRAGMA table_info(%1)").arg(table)))
+                    return false;
+                QSet<QString> names;
+                while (query.next())
+                    names.insert(query.value(1).toString());
+                for (const QString &column : columns)
+                    if (!names.contains(column))
+                        return false;
+                return true;
+            };
+
+            valid = hasTable("artists") && hasTable("records") && hasTable("songs")
+                && hasColumns("artists", {"artist_id", "name"})
+                && hasColumns("records", {"record_id", "artist_id", "title", "release_year",
+                                          "catalog_num", "features", "added_date"})
+                && hasColumns("songs", {"song_id", "record_id", "title", "album", "disc",
+                                       "side", "placement", "playtime"});
+            if (!valid) {
+                *error = tr("This file is not a Vinyl collection");
+            } else {
+                QSqlQuery check(db);
+                if (check.exec("PRAGMA quick_check") && check.next()
+                        && check.value(0).toString() == "ok")
+                    valid = true;
+                else
+                    *error = tr("The collection file is damaged");
+            }
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connection);
+    return valid;
+}
+
+QUrl Backend::defaultExportFileUrl() const {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    const QString name = QString("vinyl-export-%1.zip")
+        .arg(QDate::currentDate().toString("yyyy-MM-dd"));
+    return QUrl::fromLocalFile(QDir(dir).filePath(name));
+}
+
+bool Backend::exportCollection(const QUrl &fileUrl) {
+    QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
+    path = path.trimmed();
+    if (path.isEmpty()) {
+        setMessage(tr("Choose a file to export to"));
+        return false;
+    }
+    if (QFileInfo(path).absoluteFilePath() == QFileInfo(m_db.databaseName()).absoluteFilePath()) {
+        setMessage(tr("Choose another file"));
+        return false;
+    }
+
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    // VACUUM INTO writes a compact copy without needing to close the live
+    // database. It refuses an existing destination, so build beside it first,
+    // then package it into a .zip archive.
+    const QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString tempDb = path + ".db-tmp-" + uuid;
+    const QString tempZip = path + ".zip-tmp-" + uuid;
+    QFile::remove(tempDb);
+    QFile::remove(tempZip);
+    QString escaped = tempDb;
+    escaped.replace('\'', "''");
+    QSqlQuery query(m_db);
+    if (!query.exec(QString("VACUUM INTO '%1'").arg(escaped))) {
+        fail(tr("Database error: %1"), query);
+        QFile::remove(tempDb);
+        return false;
+    }
+
+    int zipErr = 0;
+    zip_t *za = zip_open(QFile::encodeName(tempZip).constData(), ZIP_CREATE | ZIP_TRUNCATE, &zipErr);
+    if (!za) {
+        QFile::remove(tempDb);
+        setMessage(tr("Could not write the export file"));
+        return false;
+    }
+    zip_source_t *source = zip_source_file(za, QFile::encodeName(tempDb).constData(), 0, 0);
+    if (!source || zip_file_add(za, "vinyl.db", source, ZIP_FL_OVERWRITE | ZIP_FL_ENC_UTF_8) < 0) {
+        if (source)
+            zip_source_free(source);
+        zip_discard(za);
+        QFile::remove(tempDb);
+        QFile::remove(tempZip);
+        setMessage(tr("Could not write the export file"));
+        return false;
+    }
+    if (zip_close(za) < 0) {
+        zip_discard(za);
+        QFile::remove(tempDb);
+        QFile::remove(tempZip);
+        setMessage(tr("Could not write the export file"));
+        return false;
+    }
+    QFile::remove(tempDb);
+
+    QFile::remove(path);
+    if (!QFile::rename(tempZip, path)) {
+        QFile::remove(tempZip);
+        setMessage(tr("Could not write the export file"));
+        return false;
+    }
+    setMessage(tr("Collection exported"));
+    return true;
+}
+
+bool Backend::mergeCollectionDatabase(const QString &sourceDbPath) {
+    const QString connection = QString("vinyl-merge-%1")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    bool ok = false;
+    int addedAlbums = 0;
+    int addedTracks = 0;
+    QString errorMessage;
+
+    {
+        QSqlDatabase srcDb = QSqlDatabase::addDatabase("QSQLITE", connection);
+        srcDb.setDatabaseName(sourceDbPath);
+        srcDb.setConnectOptions("QSQLITE_OPEN_READONLY");
+        if (!srcDb.open()) {
+            errorMessage = tr("Could not read the import file");
+        } else {
+            bool hasCoverColumn = false;
+            {
+                QSqlQuery pragma(srcDb);
+                if (pragma.exec("PRAGMA table_info(records)")) {
+                    while (pragma.next()) {
+                        if (pragma.value(1).toString() == "cover_image") {
+                            hasCoverColumn = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (!m_db.transaction()) {
+                errorMessage = tr("Database error: %1").arg(m_db.lastError().text());
+            } else {
+                ok = true;
+                QHash<int, int> artistMap;
+                QSqlQuery srcArtists(srcDb);
+                if (!srcArtists.exec("SELECT artist_id, name, musicbrainz_artist_id FROM artists")) {
+                    ok = false;
+                    errorMessage = tr("Database error: %1").arg(srcArtists.lastError().text());
+                } else {
+                    while (srcArtists.next()) {
+                        const int srcArtistId = srcArtists.value(0).toInt();
+                        const QString name = srcArtists.value(1).toString().trimmed();
+                        const QVariant mbid = srcArtists.value(2);
+                        if (name.isEmpty())
+                            continue;
+
+                        QSqlQuery findArtist(m_db);
+                        findArtist.prepare("SELECT artist_id, musicbrainz_artist_id FROM artists "
+                                           "WHERE LOWER(name) = LOWER(?) LIMIT 1");
+                        findArtist.addBindValue(name);
+                        if (!findArtist.exec()) {
+                            ok = false;
+                            errorMessage = tr("Database error: %1").arg(findArtist.lastError().text());
+                            break;
+                        }
+                        if (findArtist.next()) {
+                            const int targetArtistId = findArtist.value(0).toInt();
+                            artistMap.insert(srcArtistId, targetArtistId);
+                            if (findArtist.value(1).toString().trimmed().isEmpty()
+                                    && !mbid.toString().trimmed().isEmpty()) {
+                                QSqlQuery updateArtist(m_db);
+                                updateArtist.prepare("UPDATE artists SET musicbrainz_artist_id = ? "
+                                                     "WHERE artist_id = ?");
+                                updateArtist.addBindValue(mbid);
+                                updateArtist.addBindValue(targetArtistId);
+                                if (!updateArtist.exec()) {
+                                    ok = false;
+                                    errorMessage = tr("Database error: %1")
+                                        .arg(updateArtist.lastError().text());
+                                    break;
+                                }
+                            }
+                        } else {
+                            QSqlQuery insertArtist(m_db);
+                            insertArtist.prepare("INSERT INTO artists (name, musicbrainz_artist_id) "
+                                                 "VALUES (?, ?)");
+                            insertArtist.addBindValue(name);
+                            insertArtist.addBindValue(mbid.toString().trimmed().isEmpty()
+                                                          ? QVariant()
+                                                          : mbid);
+                            if (!insertArtist.exec()) {
+                                ok = false;
+                                errorMessage = tr("Database error: %1")
+                                    .arg(insertArtist.lastError().text());
+                                break;
+                            }
+                            artistMap.insert(srcArtistId, insertArtist.lastInsertId().toInt());
+                        }
+                    }
+                }
+
+                QHash<int, int> recordMap;
+                if (ok) {
+                    const QString recordSql = hasCoverColumn
+                        ? QString("SELECT record_id, artist_id, title, release_year, catalog_num, "
+                                  "features, added_date, cover_image FROM records")
+                        : QString("SELECT record_id, artist_id, title, release_year, catalog_num, "
+                                  "features, added_date, NULL AS cover_image FROM records");
+                    QSqlQuery srcRecords(srcDb);
+                    if (!srcRecords.exec(recordSql)) {
+                        ok = false;
+                        errorMessage = tr("Database error: %1").arg(srcRecords.lastError().text());
+                    } else {
+                        while (srcRecords.next()) {
+                            const int srcRecordId = srcRecords.value(0).toInt();
+                            const int targetArtistId = artistMap.value(srcRecords.value(1).toInt(), -1);
+                            if (targetArtistId <= 0)
+                                continue;
+                            const QString title = srcRecords.value(2).toString().trimmed();
+                            const int year = srcRecords.value(3).toInt();
+                            const QString catalog = srcRecords.value(4).toString().trimmed();
+                            const QString features = cleanFeatures(srcRecords.value(5).toString());
+                            const QString addedDate = srcRecords.value(6).toString().trimmed();
+                            const QByteArray cover = srcRecords.value(7).toByteArray();
+
+                            int targetRecordId = -1;
+                            if (!catalog.isEmpty()) {
+                                QSqlQuery byCatalog(m_db);
+                                byCatalog.prepare("SELECT record_id, cover_image FROM records "
+                                                  "WHERE catalog_num = ? LIMIT 1");
+                                byCatalog.addBindValue(catalog);
+                                if (!byCatalog.exec()) {
+                                    ok = false;
+                                    errorMessage = tr("Database error: %1")
+                                        .arg(byCatalog.lastError().text());
+                                    break;
+                                }
+                                if (byCatalog.next()) {
+                                    targetRecordId = byCatalog.value(0).toInt();
+                                    if (byCatalog.value(1).toByteArray().isEmpty() && !cover.isEmpty()) {
+                                        QSqlQuery updateCover(m_db);
+                                        updateCover.prepare("UPDATE records SET cover_image = ? "
+                                                            "WHERE record_id = ?");
+                                        updateCover.addBindValue(cover);
+                                        updateCover.addBindValue(targetRecordId);
+                                        if (!updateCover.exec()) {
+                                            ok = false;
+                                            errorMessage = tr("Database error: %1")
+                                                .arg(updateCover.lastError().text());
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (targetRecordId <= 0) {
+                                QSqlQuery byTitle(m_db);
+                                byTitle.prepare("SELECT record_id, cover_image FROM records "
+                                                "WHERE artist_id = ? AND LOWER(title) = LOWER(?) "
+                                                "AND release_year = ? LIMIT 1");
+                                byTitle.addBindValue(targetArtistId);
+                                byTitle.addBindValue(title);
+                                byTitle.addBindValue(year);
+                                if (!byTitle.exec()) {
+                                    ok = false;
+                                    errorMessage = tr("Database error: %1")
+                                        .arg(byTitle.lastError().text());
+                                    break;
+                                }
+                                if (byTitle.next()) {
+                                    targetRecordId = byTitle.value(0).toInt();
+                                    if (byTitle.value(1).toByteArray().isEmpty() && !cover.isEmpty()) {
+                                        QSqlQuery updateCover(m_db);
+                                        updateCover.prepare("UPDATE records SET cover_image = ? "
+                                                            "WHERE record_id = ?");
+                                        updateCover.addBindValue(cover);
+                                        updateCover.addBindValue(targetRecordId);
+                                        if (!updateCover.exec()) {
+                                            ok = false;
+                                            errorMessage = tr("Database error: %1")
+                                                .arg(updateCover.lastError().text());
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (targetRecordId <= 0) {
+                                QSqlQuery insertRecord(m_db);
+                                insertRecord.prepare(
+                                    "INSERT INTO records (artist_id, title, release_year, "
+                                    "catalog_num, features, added_date, cover_image) "
+                                    "VALUES (?, ?, ?, ?, ?, ?, ?)");
+                                insertRecord.addBindValue(targetArtistId);
+                                insertRecord.addBindValue(title);
+                                insertRecord.addBindValue(year);
+                                insertRecord.addBindValue(catalog.isEmpty() ? QVariant()
+                                                                            : QVariant(catalog));
+                                insertRecord.addBindValue(features);
+                                insertRecord.addBindValue(addedDate.isEmpty()
+                                                              ? QString("datetime('now')")
+                                                              : addedDate);
+                                insertRecord.addBindValue(cover.isEmpty() ? QVariant()
+                                                                          : QVariant(cover));
+                                if (!insertRecord.exec()) {
+                                    ok = false;
+                                    errorMessage = tr("Database error: %1")
+                                        .arg(insertRecord.lastError().text());
+                                    break;
+                                }
+                                targetRecordId = insertRecord.lastInsertId().toInt();
+                                ++addedAlbums;
+                            }
+
+                            recordMap.insert(srcRecordId, targetRecordId);
+                        }
+                    }
+                }
+
+                if (ok) {
+                    QSqlQuery srcSongs(srcDb);
+                    if (!srcSongs.exec("SELECT record_id, title, album, disc, side, placement, "
+                                       "playtime FROM songs")) {
+                        ok = false;
+                        errorMessage = tr("Database error: %1").arg(srcSongs.lastError().text());
+                    } else {
+                        while (srcSongs.next()) {
+                            const int targetRecordId = recordMap.value(srcSongs.value(0).toInt(), -1);
+                            if (targetRecordId <= 0)
+                                continue;
+                            const QString title = srcSongs.value(1).toString().trimmed();
+                            const QString album = srcSongs.value(2).toString().trimmed();
+                            const int disc = srcSongs.value(3).toInt();
+                            const QString side = srcSongs.value(4).toString().trimmed();
+                            const int placement = srcSongs.value(5).toInt();
+                            const QString playtime = srcSongs.value(6).toString().trimmed();
+
+                            QSqlQuery findSong(m_db);
+                            findSong.prepare("SELECT song_id FROM songs "
+                                             "WHERE record_id = ? AND disc = ? AND side = ? "
+                                             "AND (placement = ? OR LOWER(title) = LOWER(?)) "
+                                             "LIMIT 1");
+                            findSong.addBindValue(targetRecordId);
+                            findSong.addBindValue(disc);
+                            findSong.addBindValue(side);
+                            findSong.addBindValue(placement);
+                            findSong.addBindValue(title);
+                            if (!findSong.exec()) {
+                                ok = false;
+                                errorMessage = tr("Database error: %1")
+                                    .arg(findSong.lastError().text());
+                                break;
+                            }
+                            if (findSong.next())
+                                continue;
+
+                            QSqlQuery insertSong(m_db);
+                            insertSong.prepare("INSERT INTO songs (record_id, title, album, disc, "
+                                               "side, placement, playtime) "
+                                               "VALUES (?, ?, ?, ?, ?, ?, ?)");
+                            insertSong.addBindValue(targetRecordId);
+                            insertSong.addBindValue(title);
+                            insertSong.addBindValue(album);
+                            insertSong.addBindValue(disc);
+                            insertSong.addBindValue(side);
+                            insertSong.addBindValue(placement);
+                            insertSong.addBindValue(playtime);
+                            if (!insertSong.exec()) {
+                                ok = false;
+                                errorMessage = tr("Database error: %1")
+                                    .arg(insertSong.lastError().text());
+                                break;
+                            }
+                            ++addedTracks;
+                        }
+                    }
+                }
+
+                if (ok) {
+                    if (!m_db.commit()) {
+                        ok = false;
+                        errorMessage = tr("Database error: %1").arg(m_db.lastError().text());
+                        m_db.rollback();
+                    }
+                } else {
+                    m_db.rollback();
+                }
+            }
+            srcDb.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connection);
+
+    if (!ok) {
+        setMessage(errorMessage);
+        return false;
+    }
+
+    m_search.clear();
+    emit searchTextChanged();
+    refresh();
+    setMessage(tr("Collection merged: %1 album(s), %2 track(s) added")
+                   .arg(addedAlbums)
+                   .arg(addedTracks));
+    return true;
+}
+
+bool Backend::importCollection(const QUrl &fileUrl, bool merge) {
+    QString source = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
+    source = source.trimmed();
+    if (source.isEmpty()) {
+        setMessage(tr("Choose a file to import"));
+        return false;
+    }
+    const QString target = m_db.databaseName();
+    if (QFileInfo(source).absoluteFilePath() == QFileInfo(target).absoluteFilePath()) {
+        setMessage(tr("Choose another file"));
+        return false;
+    }
+    if (!QFileInfo::exists(source)) {
+        setMessage(tr("Could not read the import file"));
+        return false;
+    }
+
+    const QString tempDb = QDir::temp().filePath(
+        "vinyl-import-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".db");
+    QString error;
+    if (!extractCollectionDatabase(source, tempDb, &error, this)) {
+        QFile::remove(tempDb);
+        setMessage(error);
+        return false;
+    }
+    if (!validateCollectionFile(tempDb, &error)) {
+        QFile::remove(tempDb);
+        setMessage(error);
+        return false;
+    }
+
+    if (merge) {
+        const bool merged = mergeCollectionDatabase(tempDb);
+        QFile::remove(tempDb);
+        return merged;
+    }
+
+    // Close the live connection before touching its file, and keep the old
+    // database until the imported one opens, so a bad copy cannot lose data.
+    closeDatabase();
+    const QString backup = target + ".import-backup";
+    QFile::remove(backup);
+    const bool hadCollection = QFile::copy(target, backup);
+    QFile::remove(target);
+    QFile::remove(target + "-wal");
+    QFile::remove(target + "-shm");
+
+    const auto restore = [&]() {
+        QFile::remove(target);
+        QFile::remove(target + "-wal");
+        QFile::remove(target + "-shm");
+        if (hadCollection)
+            QFile::rename(backup, target);
+    };
+
+    if (!QFile::copy(tempDb, target)) {
+        QFile::remove(tempDb);
+        restore();
+        openDatabase(target);
+        refresh();
+        setMessage(tr("Could not read the import file"));
+        return false;
+    }
+    QFile::remove(tempDb);
+    if (!openDatabase(target)) {
+        restore();
+        openDatabase(target);
+        refresh();
+        return false;
+    }
+    QFile::remove(backup);
+
+    m_search.clear();
+    m_artistId = -1;
+    m_albumId = -1;
+    m_trackId = -1;
+    emit searchTextChanged();
+    refresh();
+    setMessage(tr("Collection imported"));
+    return true;
 }
 
 void Backend::copyArtistName() {

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -27,7 +28,8 @@ ApplicationWindow {
     readonly property int iconSize: 24
     readonly property bool typing: albumDialog.opened || artistDialog.opened || trackDialog.opened
                                    || importDialog.opened || coverDialog.opened
-                                   || confirmDialog.opened || help.opened
+                                   || collectionExportDialog.opened || collectionImportDialog.opened
+                                   || importModeDialog.opened || confirmDialog.opened || help.opened
 
     // Every action is an icon button; the old caption is kept as the accessible
     // name and shown in a themed popup so the icons stay discoverable.
@@ -318,6 +320,14 @@ ApplicationWindow {
                     text: qsTr("Shortcuts")
                     icon.source: "qrc:/icons/help.svg"
                     onClicked: help.opened ? help.close() : help.open()
+                }
+
+                IconButton {
+                    id: menuButton
+                    objectName: "menuButton"
+                    text: qsTr("Menu")
+                    icon.source: "qrc:/icons/menu.svg"
+                    onClicked: mainMenu.opened ? mainMenu.close() : mainMenu.open()
                 }
             }
 
@@ -1365,6 +1375,99 @@ ApplicationWindow {
         }
     }
 
+    Menu {
+        id: mainMenu
+        objectName: "mainMenu"
+        parent: menuButton
+        y: menuButton.height + 4
+        x: menuButton.width - width
+        width: 240
+
+        MenuItem {
+            objectName: "exportCollectionMenuItem"
+            text: qsTr("Export collection...")
+            onTriggered: {
+                collectionExportDialog.selectedFile = backend.defaultExportFileUrl()
+                collectionExportDialog.open()
+            }
+        }
+        MenuItem {
+            objectName: "importCollectionMenuItem"
+            text: qsTr("Import collection...")
+            onTriggered: collectionImportDialog.open()
+        }
+    }
+
+    FileDialog {
+        id: collectionExportDialog
+        objectName: "collectionExportDialog"
+        title: qsTr("Export collection")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "zip"
+        nameFilters: [qsTr("Vinyl collection (*.zip)"), qsTr("All files (*)")]
+        onAccepted: backend.exportCollection(selectedFile)
+    }
+
+    FileDialog {
+        id: collectionImportDialog
+        objectName: "collectionImportDialog"
+        title: qsTr("Import collection")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("Vinyl collection (*.zip)"), qsTr("All files (*)")]
+        onAccepted: {
+            importModeDialog.pendingImport = selectedFile
+            mergeImportRadio.checked = true
+            importModeDialog.open()
+        }
+    }
+
+    Dialog {
+        id: importModeDialog
+        objectName: "importModeDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        title: qsTr("Import collection")
+        Material.roundedScale: theme.radius
+        property url pendingImport
+        contentWidth: 380
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        background: Rectangle {
+            color: theme.background
+            border.color: win.line
+            radius: theme.radius
+        }
+
+        onAccepted: backend.importCollection(importModeDialog.pendingImport, mergeImportRadio.checked)
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Choose how to import the selected collection:")
+                wrapMode: Text.Wrap
+            }
+
+            RadioButton {
+                id: mergeImportRadio
+                objectName: "mergeImportRadio"
+                Layout.fillWidth: true
+                text: qsTr("Merge with current collection (add new entries)")
+                checked: true
+            }
+
+            RadioButton {
+                id: replaceImportRadio
+                objectName: "replaceImportRadio"
+                Layout.fillWidth: true
+                text: qsTr("Replace current collection")
+            }
+        }
+    }
+
     Dialog {
         id: confirmDialog
         objectName: "confirmDialog"
@@ -1390,7 +1493,7 @@ ApplicationWindow {
                 backend.deleteAlbum(confirmDialog.targetId)
             else if (confirmDialog.kind === 1)
                 backend.deleteArtist(confirmDialog.targetId)
-            else
+            else if (confirmDialog.kind === 2)
                 backend.deleteSong(confirmDialog.targetId)
         }
 

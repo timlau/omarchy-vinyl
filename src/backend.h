@@ -64,6 +64,10 @@ public slots:
     void copyArtistName();
     void refresh();
 
+    Q_INVOKABLE QUrl defaultExportFileUrl() const;
+    bool exportCollection(const QUrl &fileUrl);
+    bool importCollection(const QUrl &fileUrl, bool merge = false);
+
     bool createArtist(const QString &name);
     bool renameArtist(int artistId, const QString &name);
     bool deleteArtist(int artistId);
@@ -105,6 +109,10 @@ private:
     void refreshCover();
     QString coverCachePath(const QByteArray &data) const;
     static QString coverSuffix(const QByteArray &data);
+    static bool validateCollectionFile(const QString &path, QString *error);
+    bool mergeCollectionDatabase(const QString &sourceDbPath);
+    bool openDatabase(const QString &path);
+    void closeDatabase();
     void loadArtists();
     void loadAlbums();
     void loadSongs();
