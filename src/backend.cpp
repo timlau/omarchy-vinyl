@@ -292,7 +292,8 @@ void Backend::loadAlbums() {
         const QString pattern = like(m_search);
         params << pattern << pattern << pattern << pattern;
     }
-    sql += " ORDER BY a.name, r.title";
+    sql += m_artistId > 0 ? " ORDER BY r.release_year DESC, r.title"
+                          : " ORDER BY a.name, r.title";
 
     QVariantList rows;
     QSqlQuery query;

@@ -460,6 +460,52 @@ private slots:
         QCOMPARE(backend.albumsModel()->rowCount(), 2);
     }
 
+    void backendSortsSelectedArtistAlbumsLatestFirst() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("vinyl.db"));
+        QVERIFY(backend.createArtist("Pink Floyd"));
+        const int pinkId = backend.artist().value("itemId").toInt();
+        QVERIFY(backend.createAlbum(pinkId, "The Dark Side of the Moon", 1973, "", ""));
+        QVERIFY(backend.createAlbum(pinkId, "Animals", 1977, "", ""));
+        QVERIFY(backend.createAlbum(pinkId, "The Wall", 1979, "", ""));
+        QVERIFY(backend.createAlbum(pinkId, "Atom Heart Mother", 1970, "", ""));
+        QVERIFY(backend.createAlbum(pinkId, "A Saucerful of Secrets", 1968, "", ""));
+        QVERIFY(backend.createAlbum(pinkId, "Obscured by Clouds", 1972, "", ""));
+        QVERIFY(backend.createAlbum(pinkId, "Meddle", 1971, "", ""));
+        // Same release year breaks ties alphabetically by title.
+        QVERIFY(backend.createArtist("The Beatles"));
+        const int beatlesId = backend.artist().value("itemId").toInt();
+        QVERIFY(backend.createAlbum(beatlesId, "Yellow Submarine", 1969, "", ""));
+        QVERIFY(backend.createAlbum(beatlesId, "Abbey Road", 1969, "", ""));
+        QVERIFY(backend.createAlbum(beatlesId, "Let It Be", 1970, "", ""));
+
+        backend.selectArtist(pinkId);
+        auto *albums = backend.albumsModel();
+        QCOMPARE(albums->rowCount(), 7);
+        const QStringList expectedPink{"The Wall", "Animals", "The Dark Side of the Moon",
+                                       "Obscured by Clouds", "Meddle", "Atom Heart Mother",
+                                       "A Saucerful of Secrets"};
+        for (int i = 0; i < expectedPink.size(); ++i)
+            QCOMPARE(albums->index(i, 0).data(RecordListModel::TitleRole).toString(),
+                     expectedPink.at(i));
+        QCOMPARE(backend.album().value("title").toString(), QString("The Wall"));
+
+        backend.selectArtist(beatlesId);
+        QCOMPARE(albums->rowCount(), 3);
+        const QStringList expectedBeatles{"Let It Be", "Abbey Road", "Yellow Submarine"};
+        for (int i = 0; i < expectedBeatles.size(); ++i)
+            QCOMPARE(albums->index(i, 0).data(RecordListModel::TitleRole).toString(),
+                     expectedBeatles.at(i));
+
+        // "All artists" keeps sorting by artist name, then album title.
+        backend.selectArtist(-1);
+        QCOMPARE(albums->rowCount(), 10);
+        QCOMPARE(albums->index(0, 0).data(RecordListModel::TitleRole).toString(),
+                 QString("A Saucerful of Secrets"));
+        QCOMPARE(albums->index(7, 0).data(RecordListModel::TitleRole).toString(),
+                 QString("Abbey Road"));
+    }
+
     void backendEditsAndDeletesTheCollection() {
         QTemporaryDir dir;
         Backend backend(dir.filePath("vinyl.db"));
@@ -1081,6 +1127,10 @@ private slots:
         clickItem(window, pinkRow);
         QCOMPARE(backend.artist().value("name").toString(), QString("Pink Floyd"));
         QCOMPARE(albumList->property("count").toInt(), 2);
+        QCOMPARE(backend.albumsModel()->index(0, 0).data(RecordListModel::TitleRole).toString(),
+                 QString("The Wall"));
+        QCOMPARE(backend.albumsModel()->index(1, 0).data(RecordListModel::TitleRole).toString(),
+                 QString("The Dark Side of the Moon"));
 
         auto *copyArtistNameShortcut = window->findChild<QObject *>("copyArtistNameShortcut");
         QVERIFY(copyArtistNameShortcut);
